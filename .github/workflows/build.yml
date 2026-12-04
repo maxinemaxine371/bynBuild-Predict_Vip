@@ -28,12 +28,23 @@ jobs:
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import re
+
           p = Path("android/app/src/main/AndroidManifest.xml")
-          s = p.read_text()
-          permission = '<uses-permission android:name="android.permission.INTERNET"/>'
-          if permission not in s:
-              s = s.replace('<manifest ', '<manifest ' + permission, 1)
-          p.write_text(s)
+          s = p.read_text(encoding="utf-8")
+          permission = '    <uses-permission android:name="android.permission.INTERNET" />'
+
+          if "android.permission.INTERNET" not in s:
+              # Insert the permission AFTER the complete opening <manifest ...> tag.
+              s, count = re.subn(
+                  r'(<manifest\\b[^>]*>)',
+                  r'\\1\\n' + permission,
+                  s,
+                  count=1,
+              )
+              if count != 1:
+                  raise SystemExit("Could not find the opening <manifest> tag in AndroidManifest.xml")
+              p.write_text(s, encoding="utf-8")
           PY
       - name: Resolve dependencies
         run: flutter pub get
