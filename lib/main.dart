@@ -130,68 +130,96 @@ class FixtureService {
     final client = http.Client();
     try {
       final unique = <String, Fixture>{};
-      var successfulResponses = 0;
-      var failedRequests = 0;
+      var validFeeds = 0;
+      var httpFailures = 0;
+      var invalidPayloads = 0;
+      const hosts = <String>['site.api.espn.com', 'site.web.api.espn.com'];
 
-      // Limit concurrency. Sending every league request simultaneously can
-      // trigger throttling on mobile networks and makes otherwise valid
-      // fixture searches appear completely offline.
-      for (var offset = 0; offset < leagues.length; offset += 6) {
-        final batch = leagues.skip(offset).take(6);
+      // Keep traffic modest: large simultaneous batches can trigger ESPN 429s.
+      for (var offset = 0; offset < leagues.length; offset += 3) {
+        final batch = leagues.skip(offset).take(3);
         final responses = await Future.wait(batch.map((league) async {
-          final hosts = <String>['site.api.espn.com', 'site.web.api.espn.com'];
           for (final host in hosts) {
             final uri = Uri.https(
               host,
               '/apis/site/v2/sports/soccer/$league/scoreboard',
-              {'dates': '$from-$to', 'limit': '100'},
+              {'dates': '$from-$to', 'limit': '100', 'region': 'us', 'lang': 'en'},
             );
-            try {
-              final response = await client.get(uri, headers: const {
-                'Accept': 'application/json',
-                'User-Agent': 'GoalEdgeVIP/1.2 (Android; Flutter)',
-              }).timeout(const Duration(seconds: 12));
-              if (response.statusCode != 200) continue;
-              final decoded = jsonDecode(utf8.decode(response.bodyBytes));
-              if (decoded is! Map) continue;
-              successfulResponses++;
-              final events = decoded['events'];
-              if (events is! List) return <Fixture>[];
-              final parsed = <Fixture>[];
-              for (final event in events) {
-                if (event is! Map) continue;
-                try {
-                  parsed.add(Fixture.fromJson(
-                    Map<String, dynamic>.from(event),
-                    _leagueName(league),
-                  ));
-                } on FormatException {
-                  // Ignore a malformed event without discarding other matches.
+            for (var attempt = 0; attempt < 2; attempt++) {
+              try {
+                if (attempt > 0) {
+                  await Future<void>.delayed(Duration(milliseconds: 500 * attempt));
                 }
+                final response = await client.get(uri, headers: const {
+                  'Accept': 'application/json, text/plain, */*',
+                  'Accept-Language': 'en-US,en;q=0.9',
+                  'Cache-Control': 'no-cache',
+                  'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36',
+                }).timeout(const Duration(seconds: 15));
+                if (response.statusCode != 200) {
+                  httpFailures++;
+                  // Retry rate limits and temporary server errors once.
+                  if ((response.statusCode == 429 || response.statusCode >= 500) && attempt == 0) continue;
+                  break;
+                }
+                dynamic decoded;
+                try {
+                  decoded = jsonDecode(utf8.decode(response.bodyBytes));
+                } on FormatException {
+                  invalidPayloads++;
+                  break;
+                }
+                if (decoded is! Map || decoded['events'] is! List) {
+                  invalidPayloads++;
+                  break;
+                }
+                validFeeds++;
+                final parsed = <Fixture>[];
+                for (final event in decoded['events'] as List) {
+                  if (event is! Map) continue;
+                  try {
+                    parsed.add(Fixture.fromJson(
+                      Map<String, dynamic>.from(event),
+                      _leagueName(league),
+                    ));
+                  } on FormatException {
+                    // Ignore a malformed event without losing valid matches.
+                  } catch (_) {
+                    // A single unexpected event shape must not stop the feed.
+                  }
+                }
+                return parsed;
+              } on TimeoutException {
+                httpFailures++;
+                if (attempt == 1) break;
+              } catch (_) {
+                httpFailures++;
+                if (attempt == 1) break;
               }
-              return parsed;
-            } on FormatException {
-              // Try the alternate ESPN host if the first response is invalid.
-            } on TimeoutException {
-              failedRequests++;
-            } catch (_) {
-              failedRequests++;
             }
           }
           return <Fixture>[];
-        }).map((future) => future.timeout(const Duration(seconds: 18), onTimeout: () => <Fixture>[])));
+        }).map((future) => future.timeout(
+              const Duration(seconds: 35),
+              onTimeout: () => <Fixture>[],
+            )));
+
         for (final fixture in responses.expand((items) => items)) {
-          // ESPN can return the same event from more than one competition feed.
           unique['${fixture.id}-${fixture.kickoff.toUtc().millisecondsSinceEpoch}'] = fixture;
+        }
+        // Brief pause between batches helps avoid provider throttling.
+        if (offset + 3 < leagues.length) {
+          await Future<void>.delayed(const Duration(milliseconds: 250));
         }
       }
 
-      if (successfulResponses == 0) {
-        throw FixtureSourceException(
-          failedRequests > 0
-              ? 'ESPN fixture servers did not respond. Check your connection and retry.'
-              : 'Fixture servers returned no valid data. Please retry later.',
-        );
+      if (validFeeds == 0) {
+        final detail = httpFailures > 0
+            ? 'ESPN could not be reached (network, HTTP or rate-limit error). Check internet access and retry.'
+            : invalidPayloads > 0
+                ? 'ESPN responded, but its fixture data format was not recognised. Refresh later.'
+                : 'No fixture feed responded with usable data. Check internet access and retry.';
+        throw FixtureSourceException(detail);
       }
       final fixtures = unique.values.toList()
         ..sort((a, b) => a.kickoff.compareTo(b.kickoff));
