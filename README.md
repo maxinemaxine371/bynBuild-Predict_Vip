@@ -1,23 +1,21 @@
 # GoalEdge VIP
 
-Flutter Over 2.5 goals probability analyser with date-based football fixture discovery.
+Flutter football fixture finder and evidence-led Over 2.5 probability analyser.
 
-## Fixture discovery
+## Fixture search
+- Searches supported ESPN soccer competitions for the selected calendar date.
+- Uses ESPN and configured fallback scoreboard endpoints for fixture discovery.
+- Fixture coverage depends on the competition and provider.
 
-Choose a calendar date, then search the downloaded fixtures by team or competition. Typing in the search box filters the matches immediately; tap a match to populate the home team, away team, competition and local kick-off time.
+## Match analysis (updated)
+- Selecting a fixture clears previous expected-goals values so a prior match cannot silently reuse them.
+- For selected ESPN fixtures, the analyser requests the previous 28 days of scoreboards for that competition and aggregates each team's goals scored and conceded.
+- It blends each team's scoring rate with the opponent's conceding rate, adjusts for home/away, and calculates Over 2.5 probability and the most likely score using independent Poisson distributions.
+- If historical score data is missing or insufficient, the app asks the user to enter both expected-goals estimates. It does not silently invent or reuse fixed defaults.
+- Optional decimal odds are used to calculate implied probability and model expected return.
 
-The app requests the selected date (not a seven-day range) across the configured competitions. It tries ESPN's public soccer scoreboard, ESPN's alternate hostname, and then a secondary public football scoreboard service (`worldcup26.ir`). The app sends a descriptive User-Agent, limits concurrency to four requests, retries transient timeouts and HTTP 429/5xx responses, and accepts several common fixture JSON shapes. Each displayed fixture identifies its source.
-
-These are public, unofficial feeds. Coverage, availability and rate limits can change; no free source guarantees every league or match worldwide. If all feeds fail, the app shows provider-specific failure categories rather than claiming that ESPN alone is the only source. Internet access is required.
-
-## Prediction model
-
-The app calculates Over 2.5 probability using an independent Poisson model from the home and away expected-goals (lambda) values entered by the user. Fixture discovery does not supply reliable pre-match xG or verified injuries, lineups, form or odds, so those values are not fabricated or silently inferred.
+## Important limitations
+This is a transparent statistical model, not a connected generative-AI service. No AI provider key or secure backend is included in this project. Do not embed a private AI API key in a distributed mobile app. Historical scoreboards do not provide verified xG, injuries, lineups, tactical information, or bookmaker market odds. No prediction is guaranteed.
 
 ## Build
-
-The GitHub Actions workflow generates the Android platform, adds INTERNET and ACCESS_NETWORK_STATE permissions, and builds a release APK. The Flutter SDK is installed by the workflow.
-
-## About
-
-The in-app About dialog identifies the developer as **Austin Max**.
+Run `flutter pub get`, `flutter analyze`, and `flutter build apk --release` in a complete Flutter Android project with the Android platform folder configured.

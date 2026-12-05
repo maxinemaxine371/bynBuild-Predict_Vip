@@ -43,6 +43,7 @@ class Fixture {
   final DateTime kickoff;
   final String status;
   final String source;
+  final String leagueId;
 
   const Fixture({
     required this.id,
@@ -52,6 +53,7 @@ class Fixture {
     required this.kickoff,
     required this.status,
     required this.source,
+    required this.leagueId,
   });
 
   factory Fixture.fromJson(Map<String, dynamic> event, String league, {String source = 'ESPN'}) {
@@ -105,7 +107,7 @@ class Fixture {
     return Fixture(
       id: pick(event, ['id', 'match_id', 'fixture_id']).isNotEmpty ? pick(event, ['id', 'match_id', 'fixture_id']) : '${date.toIso8601String()}-$home-$away',
       home: home, away: away, competition: leagueName.isNotEmpty ? leagueName : league,
-      kickoff: date.toLocal(), status: status, source: source,
+      kickoff: date.toLocal(), status: status, source: source, leagueId: league,
     );
   }
 
@@ -232,6 +234,59 @@ class FixtureService {
   }
 }
 
+
+class TeamForm {
+  final int played;
+  final double goalsFor;
+  final double goalsAgainst;
+  const TeamForm(this.played, this.goalsFor, this.goalsAgainst);
+}
+
+class MatchFormService {
+  Future<Map<String, TeamForm>> load(String leagueId, DateTime before) async {
+    final client = http.Client();
+    final totals = <String, List<double>>{};
+    try {
+      // Pull recent completed scoreboards for this competition only.
+      final dates = List<DateTime>.generate(28, (i) => DateTime(before.year, before.month, before.day).subtract(Duration(days: i + 1)));
+      for (var offset = 0; offset < dates.length; offset += 7) {
+        final batch = dates.skip(offset).take(7);
+        await Future.wait(batch.map((day) async {
+          final code = '${day.year.toString().padLeft(4, '0')}${day.month.toString().padLeft(2, '0')}${day.day.toString().padLeft(2, '0')}';
+          final uri = Uri.https('site.api.espn.com', '/apis/site/v2/sports/soccer/$leagueId/scoreboard', {'dates': code, 'limit': '100'});
+          try {
+            final response = await client.get(uri, headers: const {'Accept':'application/json','User-Agent':'GoalEdgeVIP/2.0'}).timeout(const Duration(seconds: 9));
+            if (response.statusCode != 200) return;
+            final body = jsonDecode(utf8.decode(response.bodyBytes));
+            if (body is! Map || body['events'] is! List) return;
+            for (final event in body['events']) {
+              if (event is! Map) continue;
+              final comps = event['competitions'];
+              if (comps is! List || comps.isEmpty || comps.first is! Map) continue;
+              final competitors = (comps.first as Map)['competitors'];
+              if (competitors is! List || competitors.length < 2) continue;
+              for (final c in competitors) {
+                if (c is! Map || c['team'] is! Map) continue;
+                final team = c['team'] as Map;
+                final name = (team['displayName'] ?? team['name'] ?? '').toString().trim();
+                final score = double.tryParse((c['score'] ?? '').toString());
+                if (name.isEmpty || score == null) continue;
+                final other = competitors.firstWhere((x) => x is Map && x['homeAway'] != c['homeAway'], orElse: () => null);
+                if (other is! Map) continue;
+                final conceded = double.tryParse((other['score'] ?? '').toString());
+                if (conceded == null) continue;
+                final row = totals.putIfAbsent(name.toLowerCase(), () => [0,0,0]);
+                row[0] += 1.0; row[1] += score; row[2] += conceded;
+              }
+            }
+          } catch (_) { /* Missing historical days are excluded, never fabricated. */ }
+        }));
+      }
+      return {for (final e in totals.entries) e.key: TeamForm(e.value[0].toInt(), e.value[1], e.value[2])};
+    } finally { client.close(); }
+  }
+}
+
 class AnalyzerPage extends StatefulWidget {
   const AnalyzerPage({super.key});
   @override
@@ -242,11 +297,14 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
   final home = TextEditingController();
   final away = TextEditingController();
   final competition = TextEditingController();
-  final lambdaHome = TextEditingController(text: '1.45');
-  final lambdaAway = TextEditingController(text: '1.20');
+  final lambdaHome = TextEditingController();
+  final lambdaAway = TextEditingController();
   final odds = TextEditingController();
   final fixtureSearch = TextEditingController();
   final fixtureService = FixtureService();
+  final formService = MatchFormService();
+  String? selectedLeagueId;
+  bool analysing = false;
   DateTime selectedDate = DateTime.now();
   List<Fixture> fixtures = [];
   bool loadingFixtures = false;
@@ -347,6 +405,10 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
       selectedKickoff = '${_dateLabel(fixture.kickoff)} · ${_timeLabel(fixture.kickoff)} (${fixture.status})';
       result = null;
       error = null;
+      selectedLeagueId = fixture.leagueId;
+      // Do not carry an old match's manually-entered expected-goal values forward.
+      lambdaHome.clear();
+      lambdaAway.clear();
     });
     FocusScope.of(context).unfocus();
   }
@@ -354,50 +416,81 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
   String _dateLabel(DateTime date) => '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
   String _timeLabel(DateTime date) => '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
 
-  void analyse() {
-    final h = double.tryParse(lambdaHome.text.trim());
-    final a = double.tryParse(lambdaAway.text.trim());
+  Future<void> analyse() async {
     final priceText = odds.text.trim();
     final price = priceText.isEmpty ? null : double.tryParse(priceText);
     if (home.text.trim().isEmpty || away.text.trim().isEmpty) {
       setState(() { error = 'Choose a fixture or enter both team names.'; result = null; }); return;
     }
-    if (h == null || a == null || h < 0 || a < 0 || h > 6 || a > 6) {
-      setState(() { error = 'Enter valid expected goals between 0 and 6.'; result = null; }); return;
-    }
     if (priceText.isNotEmpty && (price == null || price <= 1)) {
       setState(() { error = 'Odds must be a decimal price greater than 1.00.'; result = null; }); return;
+    }
+    setState(() { analysing = true; error = null; result = null; });
+    double? h = double.tryParse(lambdaHome.text.trim());
+    double? a = double.tryParse(lambdaAway.text.trim());
+    var evidence = 'User-entered expected-goals estimates';
+    var homePlayed = 0, awayPlayed = 0;
+    if (selectedLeagueId != null) {
+      try {
+        final formDate = selectedDate.isAfter(DateTime.now()) ? DateTime.now() : selectedDate;
+        final forms = await formService.load(selectedLeagueId!, formDate);
+        TeamForm? find(String name) {
+          final key = name.trim().toLowerCase();
+          if (forms.containsKey(key)) return forms[key];
+          for (final entry in forms.entries) {
+            if (entry.key == key || entry.key.contains(key) || key.contains(entry.key)) return entry.value;
+          }
+          return null;
+        }
+        final hf = find(home.text), af = find(away.text);
+        if (hf != null && af != null && hf.played >= 2 && af.played >= 2) {
+          // Competition-specific rates; blend attack with opponent defensive record.
+          final allFor = forms.values.fold<double>(0, (v, f) => v + f.goalsFor);
+          final allPlayed = forms.values.fold<int>(0, (v, f) => v + f.played);
+          final leagueRate = allPlayed > 0 ? (allFor / allPlayed).clamp(0.65, 2.2) : 1.35;
+          final hAttack = (hf.goalsFor / hf.played);
+          final aDefence = (af.goalsAgainst / af.played);
+          final aAttack = (af.goalsFor / af.played);
+          final hDefence = (hf.goalsAgainst / hf.played);
+          h = ((hAttack / leagueRate) * (aDefence / leagueRate) * leagueRate * 1.08).clamp(0.15, 4.5).toDouble();
+          a = ((aAttack / leagueRate) * (hDefence / leagueRate) * leagueRate * 0.92).clamp(0.15, 4.5).toDouble();
+          homePlayed = hf.played; awayPlayed = af.played;
+          evidence = 'ESPN recent results: $homePlayed home-team records and $awayPlayed away-team records (28-day window)';
+        }
+      } catch (_) { /* Fall back only when user supplied estimates exist. */ }
+    }
+    // Manual matches require explicit estimates; never silently reuse fixed defaults.
+    if (h == null || a == null) {
+      if (mounted) setState(() { analysing = false; error = 'Recent team scores were unavailable. Enter expected goals for both teams manually; the app will not invent them.'; });
+      return;
+    }
+    if (h < 0 || a < 0 || h > 6 || a > 6) {
+      if (mounted) setState(() { analysing = false; error = 'Enter valid expected goals between 0 and 6.'; }); return;
     }
     final total = h + a;
     final over = (1 - exp(-total) * (1 + total + total * total / 2)).toDouble();
     final implied = price == null ? null : (1 / price).toDouble();
     final ev = price == null ? null : (over * price - 1).toDouble();
-    var bestScore = '0–0';
-    var bestProb = -1.0;
-    for (var x = 0; x <= 8; x++) {
-      for (var y = 0; y <= 8; y++) {
-        final probability = poisson(x, h) * poisson(y, a);
-        if (probability > bestProb) { bestProb = probability; bestScore = '$x–$y'; }
-      }
-    }
-    final value = ev != null && ev > 0.03;
-    final pick = over >= 0.60 && (price == null || value);
-    final verdict = pick ? 'PICK OVER 2.5' : 'AVOID';
+    var bestScore = '0–0'; var bestProb = -1.0;
+    for (var x = 0; x <= 8; x++) { for (var y = 0; y <= 8; y++) {
+      final probability = poisson(x, h) * poisson(y, a);
+      if (probability > bestProb) { bestProb = probability; bestScore = '$x–$y'; }
+    }}
+    final verdict = over >= 0.60 && (price == null || (ev != null && ev > 0.03)) ? 'PICK OVER 2.5' : 'AVOID';
     final reasons = <String>[
-      'Model total: ${total.toStringAsFixed(2)} expected goals; Poisson Over 2.5 probability ${(over * 100).toStringAsFixed(1)}%.',
-      if (price != null) 'Odds ${price.toStringAsFixed(2)} imply ${(implied! * 100).toStringAsFixed(1)}% before margin; estimated expected return ${(ev! * 100).toStringAsFixed(1)}%.',
-      if (price == null) 'Odds were not supplied, so betting value cannot be assessed.',
-      'Expected-goals inputs remain user estimates. Fixture search supplies schedule details, not verified xG, team form, injuries or lineups.',
+      'Estimated goals: ${home.text.trim()} ${h.toStringAsFixed(2)}; ${away.text.trim()} ${a.toStringAsFixed(2)} (total ${total.toStringAsFixed(2)}).',
+      'Poisson Over 2.5 probability: ${(over * 100).toStringAsFixed(1)}%.',
+      evidence,
+      if (price != null) 'Odds ${price.toStringAsFixed(2)} imply ${(implied! * 100).toStringAsFixed(1)}%; model expected return ${(ev! * 100).toStringAsFixed(1)}%.',
+      if (price == null) 'No odds supplied: betting value versus market price cannot be assessed.',
+      'This is a statistical model, not an AI-generated certainty. Recent score data does not include verified xG, injuries or confirmed lineups.',
     ];
+    if (!mounted) return;
     setState(() {
-      error = null;
-      result = Analysis(
-        fixture: '${home.text.trim()} vs ${away.text.trim()}',
-        competition: competition.text.trim(),
-        kickoff: selectedKickoff,
-        over: over, score: bestScore, odds: price, implied: implied, ev: ev,
-        verdict: verdict, reasons: reasons,
-      );
+      analysing = false; error = null;
+      lambdaHome.text = h!.toStringAsFixed(2); lambdaAway.text = a!.toStringAsFixed(2);
+      result = Analysis(fixture: '${home.text.trim()} vs ${away.text.trim()}', competition: competition.text.trim(), kickoff: selectedKickoff,
+        over: over, score: bestScore, odds: price, implied: implied, ev: ev, verdict: verdict, reasons: reasons);
     });
   }
 
@@ -519,20 +612,20 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
           const SizedBox(height: 20),
           const SectionTitle('EXPECTED GOALS INPUT'),
           const SizedBox(height: 6),
-          const Text('Enter your estimated goals for each team after considering form, home/away data, xG, tactics and team news. Fixture selection does not automatically create xG estimates.', style: TextStyle(color: Colors.white60, fontSize: 12)),
+          const Text('For a selected ESPN fixture, the app attempts to estimate expected goals from the teams’ recent competition scores. If recent data is unavailable, enter both values manually. Values are cleared when you select another fixture.', style: TextStyle(color: Colors.white60, fontSize: 12)),
           const SizedBox(height: 10),
           Row(children: [
-            Expanded(child: field('Home λ (0–6)', lambdaHome, type: const TextInputType.numberWithOptions(decimal: true))),
+            Expanded(child: field('Home expected goals λ (0–6)', lambdaHome, type: const TextInputType.numberWithOptions(decimal: true))),
             const SizedBox(width: 10),
-            Expanded(child: field('Away λ (0–6)', lambdaAway, type: const TextInputType.numberWithOptions(decimal: true))),
+            Expanded(child: field('Away expected goals λ (0–6)', lambdaAway, type: const TextInputType.numberWithOptions(decimal: true))),
           ]),
           const SizedBox(height: 10),
           field('Over 2.5 decimal odds (optional)', odds, hint: 'e.g. 1.85', type: const TextInputType.numberWithOptions(decimal: true)),
           const SizedBox(height: 16),
           FilledButton.icon(
-            onPressed: analyse,
+            onPressed: analysing ? null : analyse,
             icon: const Icon(Icons.analytics_outlined),
-            label: const Padding(padding: EdgeInsets.symmetric(vertical: 14), child: Text('ANALYSE MATCH', style: TextStyle(fontWeight: FontWeight.bold))),
+            label: Padding(padding: const EdgeInsets.symmetric(vertical: 14), child: Text(analysing ? 'LOADING MATCH FORM…' : 'ANALYSE MATCH', style: const TextStyle(fontWeight: FontWeight.bold))),
           ),
           if (error != null) ...[
             const SizedBox(height: 12),
@@ -543,7 +636,7 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
             ResultCard(result: result!),
           ],
           const SizedBox(height: 18),
-          const Text('FIXTURE DATA: Schedules are retrieved from ESPN and a secondary public football-data provider for the competitions listed in the app. Coverage is not every league or every match worldwide. Kick-off times are converted to your device time zone. EXPECTED GOALS: The Poisson prediction uses the λ values you enter; fixture data alone does not provide verified pre-match xG, injuries, lineups or bookmaker odds. No prediction is guaranteed.', style: TextStyle(color: Colors.white54, fontSize: 11)),
+          const Text('FIXTURE DATA: Schedules are retrieved from ESPN and secondary sources. ANALYSIS: Selected fixtures use recent ESPN competition scores where available to estimate team attack and defence rates, then calculate match-specific Poisson probabilities. Missing data requires manual expected-goals inputs. Injuries, xG and confirmed lineups are not included. No prediction is guaranteed.', style: TextStyle(color: Colors.white54, fontSize: 11)),
         ],
       ),
     );
