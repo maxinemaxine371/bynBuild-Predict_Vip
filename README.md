@@ -17,9 +17,8 @@ The GitHub Actions workflow generates the Android platform, adds INTERNET permis
 
 ## Build reliability
 
-The GitHub Actions workflow enables Gradle dependency caching, adds Google's
-Maven Central mirror ahead of Maven Central for Gradle plugin and dependency
-resolution, and retries release builds with exponential backoff. This helps
+The GitHub Actions workflow enables Gradle dependency caching, detects either Groovy (`settings.gradle`) or Kotlin DSL (`settings.gradle.kts`)
+and adds Google's Maven Central mirror ahead of each Maven Central declaration, and retries release builds with exponential backoff. This helps
 recover from transient HTTP 429 (rate-limit) responses from Maven Central.
 A remote repository outage or persistent rate limit can still prevent a build;
 the workflow reports the final Gradle error rather than masking it.

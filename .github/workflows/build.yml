@@ -33,9 +33,17 @@ jobs:
           cache-read-only: false
 
       - name: Generate Android platform
+        shell: bash
         run: |
-          flutter create --platforms=android .
-          rm -rf test
+          set -euo pipefail
+          test -f pubspec.yaml || { echo "pubspec.yaml not found; run this workflow from the Flutter project root."; exit 1; }
+          flutter create --platforms=android --project-name goal_edge_vip .
+          echo "Generated Android project files:"
+          find android -maxdepth 2 -type f -print | sort
+          test -f android/settings.gradle -o -f android/settings.gradle.kts || {
+            echo "Flutter did not generate android/settings.gradle or android/settings.gradle.kts"
+            exit 1
+          }
 
       # Maven Central occasionally responds with HTTP 429. Prefer Google's
       # read-only mirror for Central artifacts, while retaining standard repos
@@ -43,21 +51,38 @@ jobs:
       - name: Configure resilient Maven repositories
         shell: bash
         run: |
+          set -euo pipefail
           python3 - <<'PYCODE'
           from pathlib import Path
+          import re
 
-          settings = Path("android/settings.gradle")
-          if not settings.is_file():
-              raise SystemExit(f"Missing generated Gradle settings: {settings}")
+          android = Path("android")
+          candidates = (android / "settings.gradle", android / "settings.gradle.kts")
+          settings = next((path for path in candidates if path.is_file()), None)
+          if settings is None:
+              found = sorted(str(path) for path in android.glob("settings.gradle*")) if android.exists() else []
+              raise SystemExit(
+                  "Generated Android Gradle settings file is missing. "
+                  f"Checked: {', '.join(map(str, candidates))}. Found: {found or 'nothing'}"
+              )
 
-          text = settings.read_text()
-          mirror = 'maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }'
-          if mirror not in text:
-              if "mavenCentral()" not in text:
-                  raise SystemExit("Could not find mavenCentral() in generated Gradle settings")
-          text = text.replace("mavenCentral()", mirror + "\n        mavenCentral()")
-          settings.write_text(text)
-          print("Configured Google Maven Central mirror with standard fallbacks")
+          text = settings.read_text(encoding="utf-8")
+          kotlin_dsl = settings.suffix == ".kts"
+          mirror = (
+              'maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }'
+              if kotlin_dsl else
+              'maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }'
+          )
+          pattern = re.compile(r"(?m)^(\s*)mavenCentral\s*\(\s*\)\s*$")
+          if not pattern.search(text):
+              raise SystemExit(
+                  f"No mavenCentral() repository declaration found in {settings}; "
+                  "refusing to modify an unexpected Gradle settings layout."
+              )
+
+          text, count = pattern.subn(lambda match: f"{match.group(1)}{mirror}\n{match.group(0)}", text)
+          settings.write_text(text, encoding="utf-8")
+          print(f"Configured Google Maven Central mirror in {settings} ({count} repository block(s))")
           PYCODE
 
       - name: Ensure Android network permissions
