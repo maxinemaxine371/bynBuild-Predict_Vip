@@ -112,6 +112,13 @@ class Fixture {
   }
 }
 
+class FixtureSourceException implements Exception {
+  final String message;
+  const FixtureSourceException(this.message);
+  @override
+  String toString() => message;
+}
+
 class FixtureService {
   static const leagues = <String>[
     'eng.1', 'eng.2', 'esp.1', 'ger.1', 'ita.1', 'fra.1', 'ned.1',
@@ -126,48 +133,69 @@ class FixtureService {
     final to = _dateCode(end);
     final client = http.Client();
     try {
-      var successfulSources = 0;
-      final responses = await Future.wait(
-        leagues.map((league) async {
-          final uri = Uri.https(
-            'site.api.espn.com',
-            '/apis/site/v2/sports/soccer/$league/scoreboard',
-            {'dates': '$from-$to'},
-          );
-          try {
-            final response = await client
-                .get(uri, headers: const {'Accept': 'application/json'})
-                .timeout(const Duration(seconds: 14));
-            if (response.statusCode != 200) return <Fixture>[];
-            successfulSources++;
-            final body = jsonDecode(utf8.decode(response.bodyBytes));
-            if (body is! Map) return <Fixture>[];
-            final events = body['events'] as List<dynamic>? ?? const [];
-            final output = <Fixture>[];
-            for (final event in events) {
-              if (event is! Map) continue;
-              try {
-                output.add(Fixture.fromJson(
-                  Map<String, dynamic>.from(event),
-                  _leagueName(league),
-                ));
-              } on FormatException {
-                // Ignore malformed records while retaining valid fixtures.
-              }
-            }
-            return output;
-          } catch (_) {
-            return <Fixture>[];
-          }
-        }),
-      ).timeout(const Duration(seconds: 24));
-      if (successfulSources == 0) {
-        throw Exception('All fixture data sources were unavailable');
-      }
-      final all = responses.expand((items) => items).toList();
       final unique = <String, Fixture>{};
-      for (final fixture in all) {
-        unique[fixture.id] = fixture;
+      var successfulResponses = 0;
+      var failedRequests = 0;
+
+      // Limit concurrency. Sending every league request simultaneously can
+      // trigger throttling on mobile networks and makes otherwise valid
+      // fixture searches appear completely offline.
+      for (var offset = 0; offset < leagues.length; offset += 6) {
+        final batch = leagues.skip(offset).take(6);
+        final responses = await Future.wait(batch.map((league) async {
+          final hosts = <String>['site.api.espn.com', 'site.web.api.espn.com'];
+          for (final host in hosts) {
+            final uri = Uri.https(
+              host,
+              '/apis/site/v2/sports/soccer/$league/scoreboard',
+              {'dates': '$from-$to', 'limit': '100'},
+            );
+            try {
+              final response = await client.get(uri, headers: const {
+                'Accept': 'application/json',
+                'User-Agent': 'GoalEdgeVIP/1.2 (Android; Flutter)',
+              }).timeout(const Duration(seconds: 12));
+              if (response.statusCode != 200) continue;
+              final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+              if (decoded is! Map) continue;
+              successfulResponses++;
+              final events = decoded['events'];
+              if (events is! List) return <Fixture>[];
+              final parsed = <Fixture>[];
+              for (final event in events) {
+                if (event is! Map) continue;
+                try {
+                  parsed.add(Fixture.fromJson(
+                    Map<String, dynamic>.from(event),
+                    _leagueName(league),
+                  ));
+                } on FormatException {
+                  // Ignore a malformed event without discarding other matches.
+                }
+              }
+              return parsed;
+            } on FormatException {
+              // Try the alternate ESPN host if the first response is invalid.
+            } on TimeoutException {
+              failedRequests++;
+            } catch (_) {
+              failedRequests++;
+            }
+          }
+          return <Fixture>[];
+        }).map((future) => future.timeout(const Duration(seconds: 18), onTimeout: () => <Fixture>[])));
+        for (final fixture in responses.expand((items) => items)) {
+          // ESPN can return the same event from more than one competition feed.
+          unique['${fixture.id}-${fixture.kickoff.toUtc().millisecondsSinceEpoch}'] = fixture;
+        }
+      }
+
+      if (successfulResponses == 0) {
+        throw FixtureSourceException(
+          failedRequests > 0
+              ? 'ESPN fixture servers did not respond. Check your connection and retry.'
+              : 'Fixture servers returned no valid data. Please retry later.',
+        );
       }
       final fixtures = unique.values.toList()
         ..sort((a, b) => a.kickoff.compareTo(b.kickoff));
@@ -277,13 +305,19 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
       if (!mounted) return;
       setState(() {
         loadingFixtures = false;
-        fixtureError = 'The fixture search timed out. Check your internet connection and try again.';
+        fixtureError = 'The fixture search timed out. Check your internet connection and tap refresh.';
       });
-    } catch (_) {
+    } on FixtureSourceException catch (e) {
       if (!mounted) return;
       setState(() {
         loadingFixtures = false;
-        fixtureError = 'Fixture sources could not be reached. Check your internet connection and try again, or enter the teams manually.';
+        fixtureError = '${e.message} You can still enter the teams manually.';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        loadingFixtures = false;
+        fixtureError = 'Fixture search failed: ${e.runtimeType}. Check your internet connection and retry, or enter the teams manually.';
       });
     }
   }

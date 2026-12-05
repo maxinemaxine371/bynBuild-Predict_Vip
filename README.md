@@ -4,7 +4,7 @@ Flutter Over 2.5 goals probability analyser with upcoming fixture discovery.
 
 ## Fixture discovery
 
-The app queries ESPN's public soccer scoreboard endpoints for a seven-day window across the competitions configured in `lib/main.dart`. Select a date, search the returned teams/competition, and tap a fixture to populate its teams, competition and local kick-off time. Internet access is required. ESPN's public, undocumented endpoints and coverage can change; not every competition or fixture worldwide is guaranteed to be listed.
+The app queries ESPN public soccer scoreboard endpoints for a seven-day window across the competitions configured in `lib/main.dart`. Requests are throttled into small batches to reduce rate limiting, and the app retries through an alternate ESPN API host when the primary host fails. Select a date, search the returned teams/competition, and tap a fixture to populate its teams, competition and local kick-off time. Internet access is required. ESPN endpoints and coverage can change; no public feed guarantees every competition or fixture worldwide. If every provider endpoint is unavailable, the app displays a useful error and retains manual team entry.
 
 ## Prediction model
 
