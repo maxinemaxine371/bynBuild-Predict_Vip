@@ -26,26 +26,38 @@ jobs:
           rm -rf test
       - name: Ensure internet permission
         run: |
-          python3 - <<'PY'
+          python3 - <<'PYCODE'
           from pathlib import Path
-          import re
 
-          p = Path("android/app/src/main/AndroidManifest.xml")
-          s = p.read_text(encoding="utf-8")
-          permission = '    <uses-permission android:name="android.permission.INTERNET" />'
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          if not manifest.is_file():
+              raise SystemExit(f"Android manifest was not generated: {manifest}")
 
-          if "android.permission.INTERNET" not in s:
-              # Insert the permission AFTER the complete opening <manifest ...> tag.
-              s, count = re.subn(
-                  r'(<manifest\\b[^>]*>)',
-                  r'\\1\\n' + permission,
-                  s,
-                  count=1,
+          content = manifest.read_text(encoding="utf-8")
+          # Locate the generated XML root element without fragile escaping/regex.
+          marker = "<manifest"
+          root_start = content.lower().find(marker)
+          if root_start < 0:
+              preview = content[:300].replace("\n", " ")
+              raise SystemExit(
+                  "Could not find the opening <manifest> tag in "
+                  f"{manifest}. File begins with: {preview!r}"
               )
-              if count != 1:
-                  raise SystemExit("Could not find the opening <manifest> tag in AndroidManifest.xml")
-              p.write_text(s, encoding="utf-8")
-          PY
+          after_name = root_start + len(marker)
+          if after_name < len(content) and not content[after_name].isspace() and content[after_name] != ">":
+              raise SystemExit(f"Invalid opening manifest tag in {manifest}")
+          root_end = content.find(">", after_name)
+          if root_end < 0:
+              raise SystemExit(f"Opening <manifest> tag is incomplete in {manifest}")
+
+          permission = '    <uses-permission android:name="android.permission.INTERNET" />'
+          if "android.permission.INTERNET" not in content:
+              content = content[:root_end + 1] + "\n" + permission + content[root_end + 1:]
+              manifest.write_text(content, encoding="utf-8")
+
+          if "android.permission.INTERNET" not in manifest.read_text(encoding="utf-8"):
+              raise SystemExit("Failed to add INTERNET permission to AndroidManifest.xml")
+          PYCODE
       - name: Resolve dependencies
         run: flutter pub get
       - name: Build release APK
