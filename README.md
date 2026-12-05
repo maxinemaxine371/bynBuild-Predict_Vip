@@ -17,3 +17,7 @@ The app calculates Over 2.5 probability using an independent Poisson model from 
 ## Build
 
 The GitHub Actions workflow generates the Android platform, adds INTERNET and ACCESS_NETWORK_STATE permissions, and builds a release APK. The Flutter SDK is installed by the workflow.
+
+## About
+
+The in-app About dialog identifies the developer as **Austin Max**.

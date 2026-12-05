@@ -421,8 +421,12 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
           onPressed: () => showAboutDialog(
             context: context,
             applicationName: 'GoalEdge VIP',
-            applicationVersion: '1.1.0',
-            children: const [Text('Search football fixtures by date using ESPN with a secondary football-data provider, then calculate Over 2.5 probability using your expected-goals inputs. Coverage varies by competition and provider.' )],
+            applicationVersion: '1.0.0',
+            children: const [
+              Text('Search football fixtures by date using ESPN and secondary football-data sources, then calculate Over 2.5 probability using your expected-goals inputs. Coverage varies by competition and provider.'),
+              SizedBox(height: 12),
+              Text('Developed by Austin Max', style: TextStyle(fontWeight: FontWeight.bold)),
+            ],
           ),
           icon: const Icon(Icons.info_outline),
         )],
