@@ -1,10 +1,14 @@
 # GoalEdge VIP
 
-Flutter Over 2.5 goals probability analyser with upcoming fixture discovery.
+Flutter Over 2.5 goals probability analyser with date-based football fixture discovery.
 
 ## Fixture discovery
 
-The app queries ESPN public soccer scoreboard endpoints for a seven-day window across the competitions configured in `lib/main.dart`. Requests are throttled into small batches, retried on transient failures and HTTP rate limits, and retried through an alternate ESPN API host when the primary host fails. The parser validates the scoreboard event list and skips malformed individual events without discarding valid matches. The app distinguishes network/rate-limit failures from unrecognised response formats. ESPN endpoints and coverage can change; no public feed guarantees every competition or fixture worldwide. If every provider endpoint is unavailable, the app retains manual team entry.
+Choose a calendar date, then search the downloaded fixtures by team or competition. Typing in the search box filters the matches immediately; tap a match to populate the home team, away team, competition and local kick-off time.
+
+The app requests the selected date (not a seven-day range) across the configured competitions. It tries ESPN's public soccer scoreboard, ESPN's alternate hostname, and then a secondary public football scoreboard service (`worldcup26.ir`). The app sends a descriptive User-Agent, limits concurrency to four requests, retries transient timeouts and HTTP 429/5xx responses, and accepts several common fixture JSON shapes. Each displayed fixture identifies its source.
+
+These are public, unofficial feeds. Coverage, availability and rate limits can change; no free source guarantees every league or match worldwide. If all feeds fail, the app shows provider-specific failure categories rather than claiming that ESPN alone is the only source. Internet access is required.
 
 ## Prediction model
 
@@ -12,6 +16,4 @@ The app calculates Over 2.5 probability using an independent Poisson model from 
 
 ## Build
 
-GitHub Actions generates the Android platform with Flutter, verifies that either Groovy or Kotlin Gradle settings and app build files exist, adds INTERNET and network-state permissions, resolves dependencies, analyzes Dart code, and builds a release APK.
-
-The workflow deliberately does not edit Gradle settings to inject a Maven mirror. The previous repository-configuration step failed because it assumed a settings file existed at a fixed path. Standard Flutter-generated Maven repositories are retained, and transient repository failures are handled by retrying the release build with exponential backoff.
+The GitHub Actions workflow generates the Android platform, adds INTERNET and ACCESS_NETWORK_STATE permissions, and builds a release APK. The Flutter SDK is installed by the workflow.

@@ -54,58 +54,61 @@ class Fixture {
     required this.source,
   });
 
-  factory Fixture.fromJson(Map<String, dynamic> event, String league) {
+  factory Fixture.fromJson(Map<String, dynamic> event, String league, {String source = 'ESPN'}) {
+    String pick(Map map, List<String> keys) {
+      for (final key in keys) {
+        final value = map[key];
+        if (value != null && value.toString().trim().isNotEmpty) return value.toString();
+      }
+      return '';
+    }
+
     final competitions = event['competitions'] as List<dynamic>? ?? const [];
     final competition = competitions.isNotEmpty && competitions.first is Map
         ? Map<String, dynamic>.from(competitions.first as Map)
         : <String, dynamic>{};
     final competitors = competition['competitors'] as List<dynamic>? ?? const [];
-    String home = '';
-    String away = '';
+    String home = '', away = '';
     for (final item in competitors) {
       if (item is! Map) continue;
-      final competitor = Map<String, dynamic>.from(item);
-      final team = competitor['team'] is Map
-          ? Map<String, dynamic>.from(competitor['team'] as Map)
-          : <String, dynamic>{};
-      final name = (team['displayName'] ?? team['name'] ?? '').toString();
-      if (competitor['homeAway'] == 'home') home = name;
-      if (competitor['homeAway'] == 'away') away = name;
+      final c = Map<String, dynamic>.from(item);
+      final team = c['team'] is Map ? Map<String, dynamic>.from(c['team'] as Map) : <String, dynamic>{};
+      final name = pick(team, ['displayName', 'name', 'shortDisplayName']);
+      if (c['homeAway'] == 'home') home = name;
+      if (c['homeAway'] == 'away') away = name;
+    }
+    if (home.isEmpty) home = pick(event, ['homeTeam', 'home_team', 'home_team_name', 'team1', 'localTeamName']);
+    if (away.isEmpty) away = pick(event, ['awayTeam', 'away_team', 'away_team_name', 'team2', 'visitorTeamName']);
+    if (home.isEmpty && event['teams'] is Map) {
+      final teams = Map<String, dynamic>.from(event['teams'] as Map);
+      home = pick(teams['home'] is Map ? Map<String, dynamic>.from(teams['home']) : {}, ['name', 'displayName']);
+      away = pick(teams['away'] is Map ? Map<String, dynamic>.from(teams['away']) : {}, ['name', 'displayName']);
     }
     if (home.isEmpty || away.isEmpty) {
-      final name = (event['name'] ?? '').toString();
+      final name = pick(event, ['name', 'shortName']);
       final split = name.split(' at ');
-      if (split.length == 2) {
-        away = away.isEmpty ? split.first.trim() : away;
-        home = home.isEmpty ? split.last.trim() : home;
-      } else {
+      if (split.length == 2) { away = away.isEmpty ? split.first.trim() : away; home = home.isEmpty ? split.last.trim() : home; }
+      else {
         final versus = name.split(' vs. ');
-        if (versus.length == 2) {
-          home = home.isEmpty ? versus.first.trim() : home;
-          away = away.isEmpty ? versus.last.trim() : away;
-        }
+        if (versus.length == 2) { home = home.isEmpty ? versus.first.trim() : home; away = away.isEmpty ? versus.last.trim() : away; }
       }
     }
-    final date = DateTime.tryParse((event['date'] ?? '').toString());
-    if (date == null || home.isEmpty || away.isEmpty) {
-      throw const FormatException('Fixture data is incomplete');
-    }
-    final statusMap = event['status'] is Map
-        ? Map<String, dynamic>.from(event['status'] as Map)
-        : <String, dynamic>{};
-    final type = statusMap['type'] is Map
-        ? Map<String, dynamic>.from(statusMap['type'] as Map)
-        : <String, dynamic>{};
+    final dateText = pick(event, ['date', 'utcDate', 'kickoff', 'kickoff_time', 'datetime', 'startTime']);
+    DateTime? date = DateTime.tryParse(dateText);
+    if (date == null && event['datetime'] is num) date = DateTime.fromMillisecondsSinceEpoch((event['datetime'] as num).toInt() * 1000, isUtc: true);
+    if (date == null || home.isEmpty || away.isEmpty) throw const FormatException('Fixture data is incomplete');
+    final statusMap = event['status'] is Map ? Map<String, dynamic>.from(event['status'] as Map) : <String, dynamic>{};
+    final type = statusMap['type'] is Map ? Map<String, dynamic>.from(statusMap['type'] as Map) : <String, dynamic>{};
+    final status = pick(type, ['shortDetail', 'detail', 'name']).isNotEmpty
+        ? pick(type, ['shortDetail', 'detail', 'name']) : pick(statusMap, ['short', 'long', 'status']).isNotEmpty ? pick(statusMap, ['short', 'long', 'status']) : 'Scheduled';
+    final leagueName = pick(event, ['competition', 'league', 'leagueName']);
     return Fixture(
-      id: (event['id'] ?? '${date.toIso8601String()}-$home-$away').toString(),
-      home: home,
-      away: away,
-      competition: league,
-      kickoff: date.toLocal(),
-      status: (type['shortDetail'] ?? type['detail'] ?? 'Scheduled').toString(),
-      source: 'ESPN',
+      id: pick(event, ['id', 'match_id', 'fixture_id']).isNotEmpty ? pick(event, ['id', 'match_id', 'fixture_id']) : '${date.toIso8601String()}-$home-$away',
+      home: home, away: away, competition: leagueName.isNotEmpty ? leagueName : league,
+      kickoff: date.toLocal(), status: status, source: source,
     );
   }
+
 }
 
 class FixtureSourceException implements Exception {
@@ -125,108 +128,90 @@ class FixtureService {
   ];
 
   Future<List<Fixture>> search(DateTime start, DateTime end) async {
-    final from = _dateCode(start);
-    final to = _dateCode(end);
     final client = http.Client();
     try {
       final unique = <String, Fixture>{};
-      var validFeeds = 0;
-      var httpFailures = 0;
-      var invalidPayloads = 0;
-      const hosts = <String>['site.api.espn.com', 'site.web.api.espn.com'];
+      final failures = <String, int>{};
+      var successfulResponses = 0;
+      final days = <DateTime>[];
+      for (var day = DateTime(start.year, start.month, start.day);
+          !day.isAfter(DateTime(end.year, end.month, end.day));
+          day = day.add(const Duration(days: 1))) { days.add(day); }
 
-      // Keep traffic modest: large simultaneous batches can trigger ESPN 429s.
-      for (var offset = 0; offset < leagues.length; offset += 3) {
-        final batch = leagues.skip(offset).take(3);
-        final responses = await Future.wait(batch.map((league) async {
-          for (final host in hosts) {
-            final uri = Uri.https(
-              host,
-              '/apis/site/v2/sports/soccer/$league/scoreboard',
-              {'dates': '$from-$to', 'limit': '100', 'region': 'us', 'lang': 'en'},
-            );
-            for (var attempt = 0; attempt < 2; attempt++) {
-              try {
-                if (attempt > 0) {
-                  await Future<void>.delayed(Duration(milliseconds: 500 * attempt));
-                }
-                final response = await client.get(uri, headers: const {
-                  'Accept': 'application/json, text/plain, */*',
-                  'Accept-Language': 'en-US,en;q=0.9',
-                  'Cache-Control': 'no-cache',
-                  'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36',
-                }).timeout(const Duration(seconds: 15));
-                if (response.statusCode != 200) {
-                  httpFailures++;
-                  // Retry rate limits and temporary server errors once.
-                  if ((response.statusCode == 429 || response.statusCode >= 500) && attempt == 0) continue;
-                  break;
-                }
-                dynamic decoded;
+      final jobs = <Future<void> Function()>[];
+      for (final league in leagues) {
+        for (final day in days) {
+          jobs.add(() async {
+            final date = _dateCode(day);
+            final endpoints = <({Uri uri, String source})>[
+              (uri: Uri.https('site.api.espn.com', '/apis/site/v2/sports/soccer/$league/scoreboard', {'dates': date, 'limit': '100'}), source: 'ESPN'),
+              (uri: Uri.https('site.web.api.espn.com', '/apis/site/v2/sports/soccer/$league/scoreboard', {'dates': date, 'limit': '100'}), source: 'ESPN backup'),
+              (uri: Uri.https('worldcup26.ir', '/get/soccer/$league/scoreboard', {'dates': date}), source: 'Football data backup'),
+            ];
+            for (final endpoint in endpoints) {
+              var succeeded = false;
+              for (var attempt = 0; attempt < 2; attempt++) {
                 try {
-                  decoded = jsonDecode(utf8.decode(response.bodyBytes));
-                } on FormatException {
-                  invalidPayloads++;
-                  break;
-                }
-                if (decoded is! Map || decoded['events'] is! List) {
-                  invalidPayloads++;
-                  break;
-                }
-                validFeeds++;
-                final parsed = <Fixture>[];
-                for (final event in decoded['events'] as List) {
-                  if (event is! Map) continue;
-                  try {
-                    parsed.add(Fixture.fromJson(
-                      Map<String, dynamic>.from(event),
-                      _leagueName(league),
-                    ));
-                  } on FormatException {
-                    // Ignore a malformed event without losing valid matches.
-                  } catch (_) {
-                    // A single unexpected event shape must not stop the feed.
+                  final response = await client.get(endpoint.uri, headers: const {
+                    'Accept': 'application/json',
+                    'User-Agent': 'GoalEdgeVIP/1.2 (Android; fixture schedule client)',
+                  }).timeout(const Duration(seconds: 12));
+                  if (response.statusCode == 429 || response.statusCode >= 500) {
+                    failures['${response.statusCode}'] = (failures['${response.statusCode}'] ?? 0) + 1;
+                    if (attempt == 0) {
+                      final seconds = int.tryParse(response.headers['retry-after'] ?? '') ?? 2;
+                      await Future.delayed(Duration(seconds: seconds.clamp(1, 5).toInt()));
+                      continue;
+                    }
+                    break;
                   }
+                  if (response.statusCode != 200) {
+                    failures['${endpoint.source} HTTP ${response.statusCode}'] = (failures['${endpoint.source} HTTP ${response.statusCode}'] ?? 0) + 1;
+                    break;
+                  }
+                  final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+                  if (decoded is! Map) { failures['invalid JSON shape'] = (failures['invalid JSON shape'] ?? 0) + 1; break; }
+                  successfulResponses++;
+                  dynamic events = decoded['events'] ?? decoded['matches'] ?? decoded['fixtures'] ?? decoded['response'] ?? decoded['results'] ?? decoded['data'];
+                  if (events is Map) events = events['events'] ?? events['matches'] ?? events['fixtures'] ?? events['results'] ?? events['data'];
+                  var parsedFixtures = 0;
+                  if (events is List) {
+                    for (final event in events) {
+                      if (event is! Map) continue;
+                      try {
+                        final fixture = Fixture.fromJson(Map<String, dynamic>.from(event), _leagueName(league), source: endpoint.source);
+                        unique['${fixture.id}-${fixture.kickoff.toUtc().millisecondsSinceEpoch}'] = fixture;
+                        parsedFixtures++;
+                      } on FormatException { /* Ignore malformed rows, keep valid fixtures. */ }
+                    }
+                  }
+                  // An empty or unrecognised primary response is not a usable
+                  // fixture result: try the next provider before giving up.
+                  if (parsedFixtures > 0) { succeeded = true; break; }
+                } on TimeoutException {
+                  failures['timeout'] = (failures['timeout'] ?? 0) + 1;
+                  if (attempt == 0) { await Future.delayed(const Duration(milliseconds: 700)); continue; }
+                } catch (_) {
+                  failures['network/DNS/TLS'] = (failures['network/DNS/TLS'] ?? 0) + 1;
+                  break;
                 }
-                return parsed;
-              } on TimeoutException {
-                httpFailures++;
-                if (attempt == 1) break;
-              } catch (_) {
-                httpFailures++;
-                if (attempt == 1) break;
               }
+              if (succeeded) break;
             }
-          }
-          return <Fixture>[];
-        }).map((future) => future.timeout(
-              const Duration(seconds: 35),
-              onTimeout: () => <Fixture>[],
-            )));
-
-        for (final fixture in responses.expand((items) => items)) {
-          unique['${fixture.id}-${fixture.kickoff.toUtc().millisecondsSinceEpoch}'] = fixture;
-        }
-        // Brief pause between batches helps avoid provider throttling.
-        if (offset + 3 < leagues.length) {
-          await Future<void>.delayed(const Duration(milliseconds: 250));
+          });
         }
       }
-
-      if (validFeeds == 0) {
-        final detail = httpFailures > 0
-            ? 'ESPN could not be reached (network, HTTP or rate-limit error). Check internet access and retry.'
-            : invalidPayloads > 0
-                ? 'ESPN responded, but its fixture data format was not recognised. Refresh later.'
-                : 'No fixture feed responded with usable data. Check internet access and retry.';
-        throw FixtureSourceException(detail);
+      // Four requests at a time avoids socket exhaustion and provider throttling.
+      for (var offset = 0; offset < jobs.length; offset += 4) {
+        await Future.wait(jobs.skip(offset).take(4).map((job) => job()));
       }
-      final fixtures = unique.values.toList()
-        ..sort((a, b) => a.kickoff.compareTo(b.kickoff));
+      if (successfulResponses == 0) {
+        final detail = failures.entries.map((e) => '${e.key}: ${e.value}').join(', ');
+        throw FixtureSourceException('All fixture providers failed. ${detail.isEmpty ? 'No response received.' : detail}. Verify mobile data/Wi-Fi and retry.');
+      }
+      final fixtures = unique.values.toList()..sort((a, b) => a.kickoff.compareTo(b.kickoff));
       return fixtures;
-    } finally {
-      client.close();
-    }
+    } finally { client.close(); }
   }
 
   static String _dateCode(DateTime date) =>
@@ -315,7 +300,7 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
     try {
       final found = await fixtureService.search(
         selectedDate,
-        selectedDate.add(const Duration(days: 6)),
+        selectedDate,
       );
       if (!mounted) return;
       setState(() {
@@ -437,7 +422,7 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
             context: context,
             applicationName: 'GoalEdge VIP',
             applicationVersion: '1.1.0',
-            children: const [Text('Search scheduled football fixtures from ESPN public scoreboards, then calculate Over 2.5 probability using your expected-goals inputs. Fixture coverage varies by competition.' )],
+            children: const [Text('Search football fixtures by date using ESPN with a secondary football-data provider, then calculate Over 2.5 probability using your expected-goals inputs. Coverage varies by competition and provider.' )],
           ),
           icon: const Icon(Icons.info_outline),
         )],
@@ -476,9 +461,9 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
           ]),
           const Padding(
             padding: EdgeInsets.only(top: 5, bottom: 10),
-            child: Text('Searches a 7-day window across supported competitions. Select a fixture to fill in the match details automatically.', style: TextStyle(color: Colors.white60, fontSize: 12)),
+            child: Text('Searches the selected calendar date across supported competitions. Search by team or competition below, then tap a fixture to fill match details.', style: TextStyle(color: Colors.white60, fontSize: 12)),
           ),
-          field('Search teams or competition', fixtureSearch, hint: 'e.g. Arsenal, Barcelona, Champions League'),
+          TextField(controller: fixtureSearch, onChanged: (_) => setState(() {}), decoration: const InputDecoration(labelText: 'Search teams or competition', hintText: 'e.g. Arsenal, Barcelona, Champions League')),
           const SizedBox(height: 10),
           if (loadingFixtures)
             const Padding(
@@ -511,7 +496,7 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
                     dense: true,
                     onTap: () => selectFixture(fixture),
                     title: Text('${fixture.home} vs ${fixture.away}', style: const TextStyle(fontWeight: FontWeight.w700)),
-                    subtitle: Text('${fixture.competition} · ${_dateLabel(fixture.kickoff)} ${_timeLabel(fixture.kickoff)}', style: const TextStyle(color: Colors.white60, fontSize: 11)),
+                    subtitle: Text('${fixture.competition} · ${_dateLabel(fixture.kickoff)} ${_timeLabel(fixture.kickoff)} · ${fixture.source}', style: const TextStyle(color: Colors.white60, fontSize: 11)),
                     trailing: const Icon(Icons.add_circle_outline, color: Color(0xFF37D995)),
                   );
                 },
@@ -554,7 +539,7 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
             ResultCard(result: result!),
           ],
           const SizedBox(height: 18),
-          const Text('FIXTURE DATA: Upcoming schedules are retrieved from ESPN public soccer scoreboards for the competitions listed in the app. Coverage is not every league or every match worldwide. Kick-off times are converted to your device time zone. EXPECTED GOALS: The Poisson prediction uses the λ values you enter; fixture data alone does not provide verified pre-match xG, injuries, lineups or bookmaker odds. No prediction is guaranteed.', style: TextStyle(color: Colors.white54, fontSize: 11)),
+          const Text('FIXTURE DATA: Schedules are retrieved from ESPN and a secondary public football-data provider for the competitions listed in the app. Coverage is not every league or every match worldwide. Kick-off times are converted to your device time zone. EXPECTED GOALS: The Poisson prediction uses the λ values you enter; fixture data alone does not provide verified pre-match xG, injuries, lineups or bookmaker odds. No prediction is guaranteed.', style: TextStyle(color: Colors.white54, fontSize: 11)),
         ],
       ),
     );
