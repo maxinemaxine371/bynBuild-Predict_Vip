@@ -125,123 +125,101 @@ class FixtureService {
   ];
 
   Future<List<Fixture>> search(DateTime start, DateTime end) async {
+    final from = _dateCode(start);
+    final to = _dateCode(end);
     final client = http.Client();
     try {
       final unique = <String, Fixture>{};
-      final failures = <String, int>{};
-      var successfulResponses = 0;
+      var validFeeds = 0;
+      var httpFailures = 0;
+      var invalidPayloads = 0;
+      const hosts = <String>['site.api.espn.com', 'site.web.api.espn.com'];
 
-      // ESPN's scoreboard endpoint is reliable with ONE calendar date per
-      // request. Date ranges can return HTTP 400/empty payloads on some
-      // competitions, which previously made the whole search look offline.
-      final days = <DateTime>[];
-      for (var day = DateTime(start.year, start.month, start.day);
-          !day.isAfter(DateTime(end.year, end.month, end.day));
-          day = day.add(const Duration(days: 1))) {
-        days.add(day);
-      }
-
-      // Keep traffic modest to reduce ESPN CDN throttling on mobile networks.
-      final jobs = <Future<void> Function()>[];
-      for (final league in leagues) {
-        for (final day in days) {
-          jobs.add(() async {
-            final date = _dateCode(day);
-            final hosts = <String>['site.api.espn.com', 'site.web.api.espn.com'];
-            for (final host in hosts) {
-              final uri = Uri.https(
-                host,
-                '/apis/site/v2/sports/soccer/$league/scoreboard',
-                {'dates': date, 'limit': '100'},
-              );
-              for (var attempt = 0; attempt < 2; attempt++) {
-                try {
-                  final response = await client.get(uri, headers: const {
-                    'Accept': 'application/json',
-                    'Cache-Control': 'no-cache',
-                  }).timeout(const Duration(seconds: 10));
-
-                  if (response.statusCode == 429 || response.statusCode >= 500) {
-                    failures['${response.statusCode}'] =
-                        (failures['${response.statusCode}'] ?? 0) + 1;
-                    if (attempt == 0) {
-                      final retryAfter = int.tryParse(
-                        response.headers['retry-after'] ?? '',
-                      );
-                      await Future.delayed(Duration(
-                        seconds: retryAfter != null && retryAfter > 0
-                            ? retryAfter.clamp(1, 8).toInt()
-                            : 2,
-                      ));
-                      continue;
-                    }
-                    break;
-                  }
-                  if (response.statusCode != 200) {
-                    failures['${response.statusCode}'] =
-                        (failures['${response.statusCode'] } ?? 0) + 1;
-                    break;
-                  }
-
-                  final decoded = jsonDecode(utf8.decode(response.bodyBytes));
-                  if (decoded is! Map) {
-                    failures['invalid-json-shape'] =
-                        (failures['invalid-json-shape'] ?? 0) + 1;
-                    break;
-                  }
-                  successfulResponses++;
-                  final events = decoded['events'];
-                  if (events is List) {
-                    for (final event in events) {
-                      if (event is! Map) continue;
-                      try {
-                        final fixture = Fixture.fromJson(
-                          Map<String, dynamic>.from(event),
-                          _leagueName(league),
-                        );
-                        unique['${fixture.id}-${fixture.kickoff.toUtc().millisecondsSinceEpoch}'] = fixture;
-                      } on FormatException {
-                        // Skip one malformed event, not the entire day's feed.
-                      }
-                    }
-                  }
-                  return;
-                } on FormatException {
-                  failures['invalid-json'] = (failures['invalid-json'] ?? 0) + 1;
-                  break;
-                } on TimeoutException {
-                  failures['timeout'] = (failures['timeout'] ?? 0) + 1;
-                  if (attempt == 0) {
-                    await Future.delayed(const Duration(milliseconds: 500));
-                    continue;
-                  }
-                  break;
-                } catch (_) {
-                  failures['network'] = (failures['network'] ?? 0) + 1;
+      // Keep traffic modest: large simultaneous batches can trigger ESPN 429s.
+      for (var offset = 0; offset < leagues.length; offset += 3) {
+        final batch = leagues.skip(offset).take(3);
+        final responses = await Future.wait(batch.map((league) async {
+          for (final host in hosts) {
+            final uri = Uri.https(
+              host,
+              '/apis/site/v2/sports/soccer/$league/scoreboard',
+              {'dates': '$from-$to', 'limit': '100', 'region': 'us', 'lang': 'en'},
+            );
+            for (var attempt = 0; attempt < 2; attempt++) {
+              try {
+                if (attempt > 0) {
+                  await Future<void>.delayed(Duration(milliseconds: 500 * attempt));
+                }
+                final response = await client.get(uri, headers: const {
+                  'Accept': 'application/json, text/plain, */*',
+                  'Accept-Language': 'en-US,en;q=0.9',
+                  'Cache-Control': 'no-cache',
+                  'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36',
+                }).timeout(const Duration(seconds: 15));
+                if (response.statusCode != 200) {
+                  httpFailures++;
+                  // Retry rate limits and temporary server errors once.
+                  if ((response.statusCode == 429 || response.statusCode >= 500) && attempt == 0) continue;
                   break;
                 }
+                dynamic decoded;
+                try {
+                  decoded = jsonDecode(utf8.decode(response.bodyBytes));
+                } on FormatException {
+                  invalidPayloads++;
+                  break;
+                }
+                if (decoded is! Map || decoded['events'] is! List) {
+                  invalidPayloads++;
+                  break;
+                }
+                validFeeds++;
+                final parsed = <Fixture>[];
+                for (final event in decoded['events'] as List) {
+                  if (event is! Map) continue;
+                  try {
+                    parsed.add(Fixture.fromJson(
+                      Map<String, dynamic>.from(event),
+                      _leagueName(league),
+                    ));
+                  } on FormatException {
+                    // Ignore a malformed event without losing valid matches.
+                  } catch (_) {
+                    // A single unexpected event shape must not stop the feed.
+                  }
+                }
+                return parsed;
+              } on TimeoutException {
+                httpFailures++;
+                if (attempt == 1) break;
+              } catch (_) {
+                httpFailures++;
+                if (attempt == 1) break;
               }
             }
-          });
+          }
+          return <Fixture>[];
+        }).map((future) => future.timeout(
+              const Duration(seconds: 35),
+              onTimeout: () => <Fixture>[],
+            )));
+
+        for (final fixture in responses.expand((items) => items)) {
+          unique['${fixture.id}-${fixture.kickoff.toUtc().millisecondsSinceEpoch}'] = fixture;
+        }
+        // Brief pause between batches helps avoid provider throttling.
+        if (offset + 3 < leagues.length) {
+          await Future<void>.delayed(const Duration(milliseconds: 250));
         }
       }
 
-      // Run a small fixed number at once; Future.wait over all 189 requests
-      // at once can itself cause rate limiting and socket exhaustion.
-      for (var offset = 0; offset < jobs.length; offset += 4) {
-        final batch = jobs.skip(offset).take(4).map((job) => job());
-        await Future.wait(batch);
-      }
-
-      if (successfulResponses == 0) {
-        final detail = failures.entries
-            .map((entry) => '${entry.key}: ${entry.value}')
-            .join(', ');
-        throw FixtureSourceException(
-          'ESPN did not return any usable scoreboard data'
-          '${detail.isEmpty ? '' : ' ($detail)'}. Check that the phone has internet access, '
-          'disable VPN/ad-blocking temporarily, then retry.',
-        );
+      if (validFeeds == 0) {
+        final detail = httpFailures > 0
+            ? 'ESPN could not be reached (network, HTTP or rate-limit error). Check internet access and retry.'
+            : invalidPayloads > 0
+                ? 'ESPN responded, but its fixture data format was not recognised. Refresh later.'
+                : 'No fixture feed responded with usable data. Check internet access and retry.';
+        throw FixtureSourceException(detail);
       }
       final fixtures = unique.values.toList()
         ..sort((a, b) => a.kickoff.compareTo(b.kickoff));

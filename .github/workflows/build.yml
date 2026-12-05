@@ -37,28 +37,25 @@ jobs:
           flutter create --platforms=android .
           rm -rf test
 
-      # Maven Central occasionally responds with HTTP 429. Prefer Google's
-      # read-only mirror for Central artifacts, while retaining standard repos
-      # as fallbacks.
-      - name: Configure resilient Maven repositories
+      # Use Flutter's generated Gradle repositories without editing a
+      # settings file that may not exist in every Flutter template. The build
+      # step below retries transient Maven/Gradle repository failures.
+      - name: Verify generated Android Gradle project
         shell: bash
         run: |
-          python3 - <<'PYCODE'
-          from pathlib import Path
-
-          settings = Path("android/settings.gradle")
-          if not settings.is_file():
-              raise SystemExit(f"Missing generated Gradle settings: {settings}")
-
-          text = settings.read_text()
-          mirror = 'maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }'
-          if mirror not in text:
-              if "mavenCentral()" not in text:
-                  raise SystemExit("Could not find mavenCentral() in generated Gradle settings")
-          text = text.replace("mavenCentral()", mirror + "\n        mavenCentral()")
-          settings.write_text(text)
-          print("Configured Google Maven Central mirror with standard fallbacks")
-          PYCODE
+          set -euo pipefail
+          test -f android/settings.gradle -o -f android/settings.gradle.kts || {
+            echo "Flutter did not generate android/settings.gradle(.kts)."
+            echo "Android directory contents:"
+            find android -maxdepth 3 -type f -print 2>/dev/null || true
+            exit 1
+          }
+          test -f android/app/build.gradle -o -f android/app/build.gradle.kts || {
+            echo "Flutter did not generate the Android app Gradle build file."
+            find android -maxdepth 4 -type f -print
+            exit 1
+          }
+          echo "Generated Android Gradle project verified."
 
       - name: Ensure Android network permissions
         shell: bash
