@@ -1,21 +1,19 @@
-# GoalEdge VIP
+# GoalEdge VIP — Match Centre redesign
 
-Flutter football fixture finder and evidence-led Over 2.5 probability analyser.
+This build updates the Flutter interface to follow the supplied reference screenshot:
+- Dark navy theme with teal accents
+- Date strip and match filters
+- Fixture feed grouped by competition
+- Match cards with kickoff/status and a direct route into match analysis
+- Home, analysis, calendar, statistics, profile and VIP screens
 
-## Fixture search
-- Searches supported ESPN soccer competitions for the selected calendar date.
-- Uses ESPN and configured fallback scoreboard endpoints for fixture discovery.
-- Fixture coverage depends on the competition and provider.
-
-## Match analysis (updated)
-- Selecting a fixture clears previous expected-goals values so a prior match cannot silently reuse them.
-- For selected ESPN fixtures, the analyser requests the previous 28 days of scoreboards for that competition and aggregates each team's goals scored and conceded.
-- It blends each team's scoring rate with the opponent's conceding rate, adjusts for home/away, and calculates Over 2.5 probability and the most likely score using independent Poisson distributions.
-- If historical score data is missing or insufficient, the app asks the user to enter both expected-goals estimates. It does not silently invent or reuse fixed defaults.
-- Optional decimal odds are used to calculate implied probability and model expected return.
-
-## Important limitations
-This is a transparent statistical model, not a connected generative-AI service. No AI provider key or secure backend is included in this project. Do not embed a private AI API key in a distributed mobile app. Historical scoreboards do not provide verified xG, injuries, lineups, tactical information, or bookmaker market odds. No prediction is guaranteed.
+Fixture retrieval and the existing statistical Over 2.5 analysis flow are retained. The UI does not fabricate predicted scores: a score is shown on a fixture card only after that selected fixture has actually been analysed in the current session.
 
 ## Build
-Run `flutter pub get`, `flutter analyze`, and `flutter build apk --release` in a complete Flutter Android project with the Android platform folder configured.
+The GitHub Actions workflow generates the Android platform files and builds the APK. Open this folder as a Flutter project or push it to GitHub and run the Android build workflow.
+
+## Current limitations
+- VIP is a presentation screen only; no payment is processed.
+- Profile is a guest placeholder; there is no account backend.
+- Statistics are session-only, not historical betting records.
+- Match analysis remains a statistical Poisson model based on available recent score data, not a connected generative-AI service.

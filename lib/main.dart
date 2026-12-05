@@ -17,13 +17,13 @@ class GoalEdgeApp extends StatelessWidget {
         theme: ThemeData(
           useMaterial3: true,
           colorScheme: ColorScheme.fromSeed(
-            seedColor: const Color(0xFF16A36A),
+            seedColor: const Color(0xFF08D0AE),
             brightness: Brightness.dark,
           ),
-          scaffoldBackgroundColor: const Color(0xFF0B1220),
+          scaffoldBackgroundColor: const Color(0xFF070A18),
           inputDecorationTheme: InputDecorationTheme(
             filled: true,
-            fillColor: const Color(0xFF1B293D),
+            fillColor: const Color(0xFF151A30),
             border: OutlineInputBorder(
               borderRadius: BorderRadius.circular(12),
               borderSide: BorderSide.none,
@@ -312,6 +312,7 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
   String? selectedKickoff;
   String? error;
   Analysis? result;
+  int selectedTab = 0;
 
   @override
   void initState() {
@@ -499,148 +500,328 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
       TextField(controller: controller, keyboardType: type,
         decoration: InputDecoration(labelText: label, hintText: hint));
 
+
   @override
   Widget build(BuildContext context) {
-    final shown = visibleFixtures;
+    final pages = <Widget>[
+      _homeDashboard(),
+      _analysisDashboard(),
+      _calendarDashboard(),
+      _statsDashboard(),
+      _profileDashboard(),
+      _vipDashboard(),
+    ];
     return Scaffold(
-      appBar: AppBar(
-        title: const Row(children: [
-          Icon(Icons.sports_soccer, color: Color(0xFF37D995)),
-          SizedBox(width: 10),
-          Text('GOALEDGE VIP', style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 1.2)),
-        ]),
-        actions: [IconButton(
-          tooltip: 'About',
-          onPressed: () => showAboutDialog(
-            context: context,
-            applicationName: 'GoalEdge VIP',
-            applicationVersion: '1.0.0',
-            children: const [
-              Text('Search football fixtures by date using ESPN and secondary football-data sources, then calculate Over 2.5 probability using your expected-goals inputs. Coverage varies by competition and provider.'),
-              SizedBox(height: 12),
-              Text('Developed by Austin Max', style: TextStyle(fontWeight: FontWeight.bold)),
-            ],
-          ),
-          icon: const Icon(Icons.info_outline),
-        )],
+      backgroundColor: const Color(0xFF070A18),
+      body: SafeArea(child: pages[selectedTab]),
+      bottomNavigationBar: _bottomNavigation(),
+    );
+  }
+
+  Widget _bottomNavigation() => Container(
+    margin: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+    padding: const EdgeInsets.symmetric(vertical: 10),
+    decoration: BoxDecoration(
+      color: const Color(0xFF171827),
+      borderRadius: BorderRadius.circular(28),
+      border: Border.all(color: const Color(0xFF303247)),
+      boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 18, offset: Offset(0, 5))],
+    ),
+    child: Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [
+      _navItem(Icons.home_rounded, 'Home', 0),
+      _navItem(Icons.calendar_month_rounded, 'Calendar', 2),
+      _navItem(Icons.bar_chart_rounded, 'Stats', 3),
+      _navItem(Icons.person_outline_rounded, 'Profile', 4),
+      _navItem(Icons.workspace_premium_rounded, 'VIP', 5),
+    ]),
+  );
+
+  Widget _navItem(IconData icon, String label, int tab) => InkWell(
+    borderRadius: BorderRadius.circular(18),
+    onTap: () => setState(() => selectedTab = tab),
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+      decoration: BoxDecoration(
+        color: selectedTab == tab ? const Color(0xFF063F3B) : Colors.transparent,
+        borderRadius: BorderRadius.circular(18),
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Container(
-            padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(colors: [Color(0xFF123C34), Color(0xFF17263B)]),
-              borderRadius: BorderRadius.circular(18),
-            ),
-            child: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('OVER 2.5 GOALS ANALYSER', style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
-              SizedBox(height: 6),
-              Text('Find upcoming fixtures by date, select a match and analyse its goal probability with an independent Poisson model.', style: TextStyle(color: Colors.white70)),
-            ]),
-          ),
-          const SizedBox(height: 18),
-          const SectionTitle('MATCH DETAILS'),
-          const SizedBox(height: 10),
-          Row(children: [
-            Expanded(child: OutlinedButton.icon(
-              onPressed: chooseDate,
-              icon: const Icon(Icons.calendar_month),
-              label: Text('FROM ${_dateLabel(selectedDate)}'),
-              style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14)),
-            )),
-            const SizedBox(width: 8),
-            IconButton.filledTonal(
-              tooltip: 'Refresh fixtures',
-              onPressed: loadingFixtures ? null : loadFixtures,
-              icon: const Icon(Icons.refresh),
-            ),
-          ]),
-          const Padding(
-            padding: EdgeInsets.only(top: 5, bottom: 10),
-            child: Text('Searches the selected calendar date across supported competitions. Search by team or competition below, then tap a fixture to fill match details.', style: TextStyle(color: Colors.white60, fontSize: 12)),
-          ),
-          TextField(controller: fixtureSearch, onChanged: (_) => setState(() {}), decoration: const InputDecoration(labelText: 'Search teams or competition', hintText: 'e.g. Arsenal, Barcelona, Champions League')),
-          const SizedBox(height: 10),
-          if (loadingFixtures)
-            const Padding(
-              padding: EdgeInsets.all(22),
-              child: Center(child: Column(children: [CircularProgressIndicator(), SizedBox(height: 10), Text('Loading upcoming fixtures…', style: TextStyle(color: Colors.white70))])),
-            )
-          else if (fixtureError != null)
+      child: Icon(icon, color: selectedTab == tab ? const Color(0xFF08D0AE) : const Color(0xFF9A9BAA), size: 27),
+    ),
+  );
+
+  Widget _homeDashboard() {
+    final grouped = <String, List<Fixture>>{};
+    for (final fixture in visibleFixtures) {
+      grouped.putIfAbsent(fixture.competition, () => []).add(fixture);
+    }
+    return Column(children: [
+      _dateAndFilters(),
+      Expanded(child: RefreshIndicator(
+        color: const Color(0xFF08D0AE),
+        onRefresh: loadFixtures,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 22),
+          children: [
             Container(
-              padding: const EdgeInsets.all(13),
-              decoration: BoxDecoration(color: const Color(0xFF1B293D), borderRadius: BorderRadius.circular(12)),
-              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                const Icon(Icons.info_outline, color: Colors.orangeAccent),
-                const SizedBox(width: 9),
-                Expanded(child: Text(fixtureError!, style: const TextStyle(color: Colors.white70))),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              decoration: BoxDecoration(color: const Color(0xFF111426), borderRadius: BorderRadius.circular(28), border: Border.all(color: const Color(0xFF303247))),
+              child: Row(children: [
+                const Icon(Icons.circle, color: Color(0xFF08D0AE), size: 10),
+                const SizedBox(width: 7),
+                const Expanded(child: Text('MATCH INSIGHTS', style: TextStyle(color: Color(0xFF08D0AE), fontWeight: FontWeight.w800, letterSpacing: 1))),
+                TextButton(onPressed: () => setState(() => selectedTab = 4), child: const Text('UPGRADE', style: TextStyle(color: Colors.black, fontWeight: FontWeight.w900)), style: TextButton.styleFrom(backgroundColor: const Color(0xFFFFA000), shape: const StadiumBorder())),
               ]),
-            )
-          else if (shown.isEmpty)
-            const Padding(padding: EdgeInsets.all(12), child: Text('No matches match your search. Try another team name.', style: TextStyle(color: Colors.white60)))
-          else
-            Container(
-              constraints: const BoxConstraints(maxHeight: 300),
-              decoration: BoxDecoration(color: const Color(0xFF111D2D), borderRadius: BorderRadius.circular(14)),
-              child: ListView.separated(
-                shrinkWrap: true,
-                itemCount: shown.length,
-                separatorBuilder: (_, __) => const Divider(height: 1, indent: 12, endIndent: 12),
-                itemBuilder: (context, index) {
-                  final fixture = shown[index];
-                  return ListTile(
-                    dense: true,
-                    onTap: () => selectFixture(fixture),
-                    title: Text('${fixture.home} vs ${fixture.away}', style: const TextStyle(fontWeight: FontWeight.w700)),
-                    subtitle: Text('${fixture.competition} · ${_dateLabel(fixture.kickoff)} ${_timeLabel(fixture.kickoff)} · ${fixture.source}', style: const TextStyle(color: Colors.white60, fontSize: 11)),
-                    trailing: const Icon(Icons.add_circle_outline, color: Color(0xFF37D995)),
-                  );
-                },
+            ),
+            const SizedBox(height: 18),
+            InkWell(
+              borderRadius: BorderRadius.circular(24),
+              onTap: () => setState(() => selectedTab = 2),
+              child: Container(
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(colors: [Color(0xFF08BFA2), Color(0xFF075447)]),
+                  borderRadius: BorderRadius.circular(24),
+                  boxShadow: const [BoxShadow(color: Color(0x3300D6B1), blurRadius: 20, offset: Offset(0, 7))],
+                ),
+                child: const Row(children: [
+                  CircleAvatar(radius: 30, backgroundColor: Color(0x337FFFFF), child: Icon(Icons.emoji_events_outlined, size: 31, color: Colors.white)),
+                  SizedBox(width: 15),
+                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('GOALEDGE MATCH CENTRE', style: TextStyle(fontSize: 11, color: Colors.white70, fontWeight: FontWeight.w900, letterSpacing: 1.5)),
+                    SizedBox(height: 5),
+                    Text('Your daily football fixtures', style: TextStyle(fontSize: 18, color: Colors.white, fontWeight: FontWeight.w900)),
+                  ])),
+                  Icon(Icons.chevron_right, color: Colors.white, size: 30),
+                ]),
               ),
             ),
-          const SizedBox(height: 12),
-          field('Home team', home),
-          const SizedBox(height: 10),
-          field('Away team', away),
-          const SizedBox(height: 10),
-          field('Competition', competition),
-          if (selectedKickoff != null) ...[
-            const SizedBox(height: 8),
-            Row(children: [const Icon(Icons.schedule, size: 16, color: Color(0xFF37D995)), const SizedBox(width: 7), Expanded(child: Text('Kick-off: $selectedKickoff', style: const TextStyle(color: Colors.white70, fontSize: 12))) ]),
+            const SizedBox(height: 24),
+            Row(children: [
+              const Icon(Icons.push_pin, color: Color(0xFF08D0AE), size: 19),
+              const SizedBox(width: 10),
+              const Text('MATCH FIXTURES', style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 1.6, fontSize: 14)),
+              const Spacer(),
+              IconButton(onPressed: loadingFixtures ? null : loadFixtures, icon: const Icon(Icons.refresh, color: Color(0xFF08D0AE))),
+            ]),
+            TextField(controller: fixtureSearch, onChanged: (_) => setState(() {}), decoration: InputDecoration(
+              hintText: 'Search team or league',
+              prefixIcon: const Icon(Icons.search, color: Color(0xFF08D0AE)),
+              filled: true, fillColor: const Color(0xFF111629),
+              contentPadding: const EdgeInsets.symmetric(vertical: 12),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: Color(0xFF30364D))),
+              enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: const BorderSide(color: Color(0xFF30364D))),
+            )),
+            const SizedBox(height: 14),
+            if (loadingFixtures)
+              const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator(color: Color(0xFF08D0AE))))
+            else if (fixtureError != null)
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(color: const Color(0xFF171B2D), borderRadius: BorderRadius.circular(16), border: Border.all(color: const Color(0xFF343A52))),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Icon(Icons.cloud_off_outlined, color: Colors.orangeAccent, size: 28),
+                  const SizedBox(height: 8),
+                  Text(fixtureError!, style: const TextStyle(color: Colors.white70)),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(onPressed: loadFixtures, icon: const Icon(Icons.refresh), label: const Text('Retry')),
+                ]),
+              )
+            else if (shownEmpty(grouped))
+              const Padding(padding: EdgeInsets.all(24), child: Text('No fixtures found for this date. Choose another date or refresh.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white60)))
+            else
+              ...grouped.entries.map((entry) => _leagueSection(entry.key, entry.value)),
+            const SizedBox(height: 16),
+            const Text('Predictions are calculated from available match data. A displayed estimate is not a guaranteed result.', style: TextStyle(color: Colors.white38, fontSize: 11)),
           ],
-          const SizedBox(height: 20),
-          const SectionTitle('EXPECTED GOALS INPUT'),
-          const SizedBox(height: 6),
-          const Text('For a selected ESPN fixture, the app attempts to estimate expected goals from the teams’ recent competition scores. If recent data is unavailable, enter both values manually. Values are cleared when you select another fixture.', style: TextStyle(color: Colors.white60, fontSize: 12)),
-          const SizedBox(height: 10),
-          Row(children: [
-            Expanded(child: field('Home expected goals λ (0–6)', lambdaHome, type: const TextInputType.numberWithOptions(decimal: true))),
+        ),
+      )),
+    ]);
+  }
+
+  bool shownEmpty(Map<String, List<Fixture>> grouped) => grouped.isEmpty;
+
+  Widget _dateAndFilters() {
+    const days = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 13),
+      decoration: const BoxDecoration(color: Color(0xFF090D1D), border: Border(bottom: BorderSide(color: Color(0xFF24283B)))),
+      child: Column(children: [
+        Row(children: [
+          Container(width: 54, height: 58, decoration: BoxDecoration(color: const Color(0xFF111629), borderRadius: BorderRadius.circular(17), border: Border.all(color: const Color(0xFF30364D))), child: IconButton(onPressed: chooseDate, icon: const Icon(Icons.sports_soccer, color: Color(0xFF08D0AE)))),
+          const SizedBox(width: 8),
+          ...List.generate(4, (i) {
+            final date = selectedDate.add(Duration(days: i));
+            final active = i == 0;
+            return Expanded(child: Padding(
+              padding: const EdgeInsets.only(left: 5),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(17),
+                onTap: () { setState(() => selectedDate = date); loadFixtures(); },
+                child: Container(height: 58, decoration: BoxDecoration(color: active ? const Color(0xFF08C9A8) : const Color(0xFF111629), borderRadius: BorderRadius.circular(17), border: Border.all(color: active ? const Color(0xFF08C9A8) : const Color(0xFF30364D))),
+                  child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                    Text(days[date.weekday - 1], style: TextStyle(fontWeight: FontWeight.w900, color: active ? Colors.white : Colors.white)),
+                    const SizedBox(height: 3),
+                    Text('${date.day} ${_monthShort(date.month)}', style: TextStyle(fontSize: 11, color: active ? Colors.white70 : Colors.white54)),
+                  ]),
+                ),
+              ),
+            ));
+          }),
+        ]),
+        const SizedBox(height: 13),
+        Row(children: [
+          _filterIcon(Icons.visibility_off_outlined),
+          const SizedBox(width: 8),
+          _filterIcon(Icons.access_time),
+          const SizedBox(width: 8),
+          Expanded(child: Container(height: 43, decoration: BoxDecoration(color: const Color(0xFF111629), borderRadius: BorderRadius.circular(22), border: Border.all(color: const Color(0xFF30364D))), child: const Center(child: Text('ALL MATCHES', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w800, letterSpacing: 1))))),
+          const SizedBox(width: 8),
+          Container(height: 43, padding: const EdgeInsets.symmetric(horizontal: 12), decoration: BoxDecoration(color: const Color(0xFF073B38), borderRadius: BorderRadius.circular(22), border: Border.all(color: const Color(0xFF087E70))), child: const Row(children: [Icon(Icons.filter_alt_outlined, color: Color(0xFF08D0AE), size: 17), SizedBox(width: 5), Text('SCOREGPT', style: TextStyle(color: Color(0xFF08D0AE), fontWeight: FontWeight.w900, fontSize: 11))])),
+        ]),
+      ]),
+    );
+  }
+
+  Widget _filterIcon(IconData icon) => Container(width: 43, height: 43, decoration: BoxDecoration(color: const Color(0xFF073B38), borderRadius: BorderRadius.circular(14), border: Border.all(color: const Color(0xFF087E70))), child: Icon(icon, color: const Color(0xFF08D0AE), size: 20));
+
+  String _monthShort(int month) => const ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'][month - 1];
+
+  Widget _leagueSection(String league, List<Fixture> matches) => Padding(
+    padding: const EdgeInsets.only(bottom: 18),
+    child: Column(children: [
+      Row(children: [
+        const Icon(Icons.push_pin, color: Color(0xFF08D0AE), size: 17),
+        const SizedBox(width: 9),
+        Expanded(child: Text(league.toUpperCase(), style: const TextStyle(fontWeight: FontWeight.w900, letterSpacing: 1.5, fontSize: 13))),
+        Text('(${matches.length})', style: const TextStyle(color: Colors.white54, fontSize: 12)),
+        const SizedBox(width: 12),
+        const Expanded(child: Divider(color: Color(0xFF292D40))),
+        const Icon(Icons.keyboard_arrow_down, color: Colors.white54),
+      ]),
+      const SizedBox(height: 10),
+      ...matches.map(_fixtureCard),
+    ]),
+  );
+
+  Widget _fixtureCard(Fixture fixture) {
+    final selected = home.text == fixture.home && away.text == fixture.away;
+    final hasPrediction = selected && result != null;
+    return InkWell(
+      borderRadius: BorderRadius.circular(18),
+      onTap: () {
+        selectFixture(fixture);
+        setState(() => selectedTab = 1);
+      },
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 12),
+        decoration: BoxDecoration(color: const Color(0xFF151A30), borderRadius: BorderRadius.circular(18), border: Border.all(color: const Color(0xFF343A54))),
+        child: Column(children: [
+          Padding(padding: const EdgeInsets.fromLTRB(15, 16, 15, 15), child: Row(children: [
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [const Icon(Icons.shield, color: Color(0xFF3A8DD8), size: 23), const SizedBox(width: 10), Expanded(child: Text(fixture.home, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)))]),
+              const SizedBox(height: 13),
+              Row(children: [const Icon(Icons.shield, color: Color(0xFFE14B4B), size: 23), const SizedBox(width: 10), Expanded(child: Text(fixture.away, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)))]),
+            ])),
+            if (hasPrediction)
+              Text(result!.score, style: const TextStyle(color: Color(0xFF08D0AE), fontSize: 24, fontWeight: FontWeight.w900))
+            else
+              Container(padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9), decoration: BoxDecoration(color: const Color(0xFF073B38), borderRadius: BorderRadius.circular(22)), child: const Text('ANALYSE', style: TextStyle(color: Color(0xFF08D0AE), fontWeight: FontWeight.w900, fontSize: 11))),
+          ])),
+          Container(height: 1, color: const Color(0xFF282D43)),
+          Padding(padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11), child: Row(children: [
+            Container(padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6), decoration: BoxDecoration(color: const Color(0xFF073B38), borderRadius: BorderRadius.circular(20)), child: Text(fixture.status.toUpperCase(), style: const TextStyle(color: Color(0xFF08D0AE), fontSize: 10, fontWeight: FontWeight.w900))),
             const SizedBox(width: 10),
-            Expanded(child: field('Away expected goals λ (0–6)', lambdaAway, type: const TextInputType.numberWithOptions(decimal: true))),
-          ]),
-          const SizedBox(height: 10),
-          field('Over 2.5 decimal odds (optional)', odds, hint: 'e.g. 1.85', type: const TextInputType.numberWithOptions(decimal: true)),
-          const SizedBox(height: 16),
-          FilledButton.icon(
-            onPressed: analysing ? null : analyse,
-            icon: const Icon(Icons.analytics_outlined),
-            label: Padding(padding: const EdgeInsets.symmetric(vertical: 14), child: Text(analysing ? 'LOADING MATCH FORM…' : 'ANALYSE MATCH', style: const TextStyle(fontWeight: FontWeight.bold))),
-          ),
-          if (error != null) ...[
-            const SizedBox(height: 12),
-            Text(error!, style: const TextStyle(color: Colors.redAccent)),
-          ],
-          if (result != null) ...[
-            const SizedBox(height: 22),
-            ResultCard(result: result!),
-          ],
-          const SizedBox(height: 18),
-          const Text('FIXTURE DATA: Schedules are retrieved from ESPN and secondary sources. ANALYSIS: Selected fixtures use recent ESPN competition scores where available to estimate team attack and defence rates, then calculate match-specific Poisson probabilities. Missing data requires manual expected-goals inputs. Injuries, xG and confirmed lineups are not included. No prediction is guaranteed.', style: TextStyle(color: Colors.white54, fontSize: 11)),
-        ],
+            Expanded(child: Text('${_dateLabel(fixture.kickoff)} · ${_timeLabel(fixture.kickoff)}', style: const TextStyle(color: Colors.white60, fontSize: 12))),
+            const Icon(Icons.keyboard_arrow_down, color: Colors.white54),
+          ])),
+        ]),
       ),
     );
   }
+
+  Widget _analysisDashboard() => ListView(padding: const EdgeInsets.all(18), children: [
+    Row(children: [IconButton(onPressed: () => setState(() => selectedTab = 0), icon: const Icon(Icons.arrow_back)), const Text('MATCH ANALYSIS', style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 1.5))]),
+    Container(padding: const EdgeInsets.all(17), decoration: BoxDecoration(gradient: const LinearGradient(colors: [Color(0xFF075447), Color(0xFF111629)]), borderRadius: BorderRadius.circular(18)), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      const Text('GOALEDGE SCOREGPT', style: TextStyle(color: Color(0xFF08D0AE), fontWeight: FontWeight.w900, letterSpacing: 1.3)),
+      const SizedBox(height: 7),
+      Text(home.text.isEmpty ? 'Choose a fixture to begin' : '${home.text} vs ${away.text}', style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w900)),
+      if (selectedKickoff != null) Text(selectedKickoff!, style: const TextStyle(color: Colors.white60, fontSize: 12)),
+    ])),
+    const SizedBox(height: 20),
+    const Text('MATCH DETAILS', style: TextStyle(color: Color(0xFF08D0AE), fontWeight: FontWeight.w900, letterSpacing: 1.3)),
+    const SizedBox(height: 10),
+    field('Home team', home),
+    const SizedBox(height: 10),
+    field('Away team', away),
+    const SizedBox(height: 10),
+    field('Competition', competition),
+    const SizedBox(height: 20),
+    const Text('EXPECTED GOALS', style: TextStyle(color: Color(0xFF08D0AE), fontWeight: FontWeight.w900, letterSpacing: 1.3)),
+    const SizedBox(height: 7),
+    const Text('Recent competition results are used where available. Otherwise enter expected goals for both teams.', style: TextStyle(color: Colors.white60, fontSize: 12)),
+    const SizedBox(height: 10),
+    Row(children: [
+      Expanded(child: field('Home λ (0–6)', lambdaHome, type: const TextInputType.numberWithOptions(decimal: true))),
+      const SizedBox(width: 10),
+      Expanded(child: field('Away λ (0–6)', lambdaAway, type: const TextInputType.numberWithOptions(decimal: true))),
+    ]),
+    const SizedBox(height: 10),
+    field('Over 2.5 decimal odds (optional)', odds, hint: 'e.g. 1.85', type: const TextInputType.numberWithOptions(decimal: true)),
+    const SizedBox(height: 16),
+    FilledButton.icon(onPressed: analysing ? null : analyse, icon: const Icon(Icons.auto_awesome), label: Padding(padding: const EdgeInsets.symmetric(vertical: 13), child: Text(analysing ? 'ANALYSING MATCH…' : 'GENERATE MATCH ANALYSIS'))),
+    if (error != null) Padding(padding: const EdgeInsets.only(top: 12), child: Text(error!, style: const TextStyle(color: Colors.redAccent))),
+    if (result != null) ...[const SizedBox(height: 18), ResultCard(result: result!)],
+  ]);
+
+  Widget _calendarDashboard() => ListView(padding: const EdgeInsets.all(18), children: [
+    const Text('FIXTURE CALENDAR', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900, letterSpacing: 1)),
+    const SizedBox(height: 12),
+    OutlinedButton.icon(onPressed: chooseDate, icon: const Icon(Icons.calendar_month), label: Text('SELECT DATE: ${_dateLabel(selectedDate)}')),
+    const SizedBox(height: 12),
+    FilledButton.icon(onPressed: loadFixtures, icon: const Icon(Icons.refresh), label: const Text('LOAD FIXTURES')),
+    const SizedBox(height: 12),
+    Text('${fixtures.length} fixtures loaded', style: const TextStyle(color: Color(0xFF08D0AE), fontWeight: FontWeight.bold)),
+    ...fixtures.map((f) => ListTile(title: Text('${f.home} vs ${f.away}'), subtitle: Text('${f.competition} · ${_timeLabel(f.kickoff)}'), onTap: () { selectFixture(f); setState(() => selectedTab = 1); })),
+  ]);
+
+  Widget _statsDashboard() => ListView(padding: const EdgeInsets.all(20), children: [
+    const Text('PERFORMANCE CENTRE', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900)),
+    const SizedBox(height: 18),
+    _statTile('Fixtures loaded', '${fixtures.length}', Icons.sports_soccer),
+    _statTile('Analyses completed this session', result == null ? '0' : '1', Icons.analytics_outlined),
+    _statTile('Current selection', result?.fixture ?? 'No match analysed', Icons.insights),
+    const SizedBox(height: 12),
+    const Text('Statistics are based on activity in this app session. Historical betting performance is not available yet.', style: TextStyle(color: Colors.white54, fontSize: 12)),
+  ]);
+
+  Widget _statTile(String title, String value, IconData icon) => Container(margin: const EdgeInsets.only(bottom: 12), padding: const EdgeInsets.all(16), decoration: BoxDecoration(color: const Color(0xFF151A30), borderRadius: BorderRadius.circular(16), border: Border.all(color: const Color(0xFF343A54))), child: Row(children: [Icon(icon, color: const Color(0xFF08D0AE), size: 28), const SizedBox(width: 14), Expanded(child: Text(title, style: const TextStyle(color: Colors.white70))), Text(value, style: const TextStyle(fontWeight: FontWeight.w900, color: Color(0xFF08D0AE)))]));
+
+  Widget _profileDashboard() => ListView(padding: const EdgeInsets.all(20), children: [
+    const SizedBox(height: 20),
+    const CircleAvatar(radius: 38, backgroundColor: Color(0xFF073B38), child: Icon(Icons.person_outline, color: Color(0xFF08D0AE), size: 42)),
+    const SizedBox(height: 14),
+    const Text('MY PROFILE', textAlign: TextAlign.center, style: TextStyle(fontSize: 21, fontWeight: FontWeight.w900)),
+    const SizedBox(height: 8),
+    const Text('Guest account', textAlign: TextAlign.center, style: TextStyle(color: Colors.white60)),
+    const SizedBox(height: 24),
+    _statTile('Account status', 'GUEST', Icons.account_circle_outlined),
+    _statTile('App version', '1.0.0', Icons.info_outline),
+    const Text('Sign-in, profile synchronisation and account management are not connected in this build.', style: TextStyle(color: Colors.white54, fontSize: 12)),
+  ]);
+
+  Widget _vipDashboard() => ListView(padding: const EdgeInsets.all(20), children: [
+    const SizedBox(height: 24),
+    const Icon(Icons.workspace_premium, color: Color(0xFFFFA000), size: 64),
+    const SizedBox(height: 14),
+    const Text('GOALEDGE VIP', textAlign: TextAlign.center, style: TextStyle(fontSize: 24, fontWeight: FontWeight.w900, letterSpacing: 1.5)),
+    const SizedBox(height: 10),
+    const Text('Unlock advanced match insights and premium prediction features as they become available.', textAlign: TextAlign.center, style: TextStyle(color: Colors.white60)),
+    const SizedBox(height: 22),
+    _statTile('Match-specific statistical analysis', 'AVAILABLE', Icons.auto_awesome),
+    _statTile('Premium prediction packages', 'COMING SOON', Icons.lock_outline),
+    const Text('No payment is processed in this version. VIP subscription and account services require a secure payment/backend integration.', style: TextStyle(color: Colors.white38, fontSize: 12)),
+  ]);
+
 }
 
 class Analysis {
