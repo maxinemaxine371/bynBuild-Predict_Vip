@@ -21,10 +21,6 @@ class GoalEdgeApp extends StatelessWidget {
             brightness: Brightness.dark,
           ),
           scaffoldBackgroundColor: const Color(0xFF0B1220),
-          cardTheme: const CardThemeData(
-            color: Color(0xFF151F30),
-            elevation: 0,
-          ),
           inputDecorationTheme: InputDecorationTheme(
             filled: true,
             fillColor: const Color(0xFF1B293D),
@@ -261,7 +257,7 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
   }
 
   double poisson(int goals, double lambda) =>
-      exp(-lambda) * pow(lambda, goals) / _factorial(goals);
+      (exp(-lambda) * pow(lambda, goals) / _factorial(goals)).toDouble();
 
   int _factorial(int n) {
     var value = 1;
@@ -360,9 +356,9 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
       setState(() { error = 'Odds must be a decimal price greater than 1.00.'; result = null; }); return;
     }
     final total = h + a;
-    final over = 1 - exp(-total) * (1 + total + total * total / 2);
-    final implied = price == null ? null : 1 / price;
-    final ev = price == null ? null : over * price - 1;
+    final over = (1 - exp(-total) * (1 + total + total * total / 2)).toDouble();
+    final implied = price == null ? null : (1 / price).toDouble();
+    final ev = price == null ? null : (over * price - 1).toDouble();
     var bestScore = '0–0';
     var bestProb = -1.0;
     for (var x = 0; x <= 8; x++) {

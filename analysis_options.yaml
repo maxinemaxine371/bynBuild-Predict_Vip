@@ -1,0 +1,7 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  errors:
+    invalid_assignment: error
+    argument_type_not_assignable: error
+    return_of_invalid_type: error
