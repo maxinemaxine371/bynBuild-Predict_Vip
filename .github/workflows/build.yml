@@ -46,18 +46,36 @@ jobs:
           python3 - <<'PYCODE'
           from pathlib import Path
 
-          settings = Path("android/settings.gradle")
-          if not settings.is_file():
-              raise SystemExit(f"Missing generated Gradle settings: {settings}")
+          # Flutter templates may generate either Groovy or Kotlin DSL settings.
+          candidates = [
+              Path("android/settings.gradle"),
+              Path("android/settings.gradle.kts"),
+          ]
+          settings = next((path for path in candidates if path.is_file()), None)
+          if settings is None:
+              found = sorted(str(path) for path in Path("android").glob("settings.gradle*"))
+              raise SystemExit(
+                  "Missing generated Gradle settings file. Expected android/settings.gradle "
+                  "or android/settings.gradle.kts; found: " + (", ".join(found) or "none")
+              )
 
           text = settings.read_text()
-          mirror = 'maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }'
+          mirror_url = "https://maven-central.storage-download.googleapis.com/maven2/"
+          if settings.suffix == ".kts":
+              mirror = f'maven {{ url = uri("{mirror_url}") }}'
+          else:
+              mirror = f'maven {{ url "{mirror_url}" }}'
+
           if mirror not in text:
               if "mavenCentral()" not in text:
-                  raise SystemExit("Could not find mavenCentral() in generated Gradle settings")
-          text = text.replace("mavenCentral()", mirror + "\n        mavenCentral()")
-          settings.write_text(text)
-          print("Configured Google Maven Central mirror with standard fallbacks")
+                  raise SystemExit(
+                      f"Could not find mavenCentral() in generated Gradle settings: {settings}"
+                  )
+              text = text.replace(
+                  "mavenCentral()", mirror + "\n        mavenCentral()", 1
+              )
+              settings.write_text(text)
+          print(f"Configured Google Maven Central mirror in {settings} with standard fallback")
           PYCODE
 
       - name: Ensure Android network permissions
