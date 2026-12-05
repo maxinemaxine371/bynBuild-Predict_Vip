@@ -38,6 +38,25 @@ jobs:
           set -euo pipefail
           test -f pubspec.yaml || { echo "pubspec.yaml not found; run this workflow from the Flutter project root."; exit 1; }
           flutter create --platforms=android --project-name goal_edge_vip .
+          # Keep the project-owned smoke test. Flutter's generated template test
+          # references MyApp, which this application does not define.
+          mkdir -p test
+          if ! grep -q "GoalEdgeApp" test/widget_test.dart 2>/dev/null; then
+            cat > test/widget_test.dart <<'DARTTEST'
+          import 'package:flutter/material.dart';
+          import 'package:flutter_test/flutter_test.dart';
+          import 'package:goal_edge_vip/main.dart';
+
+          void main() {
+            testWidgets('GoalEdge VIP app starts with the expected title',
+                (WidgetTester tester) async {
+              await tester.pumpWidget(const GoalEdgeApp());
+              final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+              expect(app.title, 'GoalEdge VIP');
+            });
+          }
+          DARTTEST
+          fi
           echo "Generated Android project files:"
           find android -maxdepth 2 -type f -print | sort
           test -f android/settings.gradle -o -f android/settings.gradle.kts || {
