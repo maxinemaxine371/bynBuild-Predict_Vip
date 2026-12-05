@@ -28,34 +28,43 @@ jobs:
         run: |
           python3 - <<'PYCODE'
           from pathlib import Path
+          import xml.etree.ElementTree as ET
 
           manifest = Path("android/app/src/main/AndroidManifest.xml")
           if not manifest.is_file():
               raise SystemExit(f"Android manifest was not generated: {manifest}")
 
-          content = manifest.read_text(encoding="utf-8")
-          # Locate the generated XML root element without fragile escaping/regex.
-          marker = "<manifest"
-          root_start = content.lower().find(marker)
-          if root_start < 0:
-              preview = content[:300].replace("\n", " ")
-              raise SystemExit(
-                  "Could not find the opening <manifest> tag in "
-                  f"{manifest}. File begins with: {preview!r}"
-              )
-          after_name = root_start + len(marker)
-          if after_name < len(content) and not content[after_name].isspace() and content[after_name] != ">":
-              raise SystemExit(f"Invalid opening manifest tag in {manifest}")
-          root_end = content.find(">", after_name)
-          if root_end < 0:
-              raise SystemExit(f"Opening <manifest> tag is incomplete in {manifest}")
+          android_ns = "http://schemas.android.com/apk/res/android"
+          ET.register_namespace("android", android_ns)
+          try:
+              tree = ET.parse(manifest)
+          except ET.ParseError as exc:
+              raise SystemExit(f"Invalid AndroidManifest.xml: {exc}")
 
-          permission = '    <uses-permission android:name="android.permission.INTERNET" />'
-          if "android.permission.INTERNET" not in content:
-              content = content[:root_end + 1] + "\n" + permission + content[root_end + 1:]
-              manifest.write_text(content, encoding="utf-8")
+          root = tree.getroot()
+          if root.tag != "manifest":
+              raise SystemExit(f"Expected <manifest> root, found <{root.tag}>")
 
-          if "android.permission.INTERNET" not in manifest.read_text(encoding="utf-8"):
+          permission_name = "android.permission.INTERNET"
+          permission_attr = f"{{{android_ns}}}name"
+          exists = any(
+              node.tag == "uses-permission"
+              and node.get(permission_attr) == permission_name
+              for node in root.findall("uses-permission")
+          )
+          if not exists:
+              permission = ET.Element("uses-permission", {permission_attr: permission_name})
+              root.insert(0, permission)
+
+          ET.indent(tree, space="    ")
+          tree.write(manifest, encoding="utf-8", xml_declaration=True)
+
+          verified = ET.parse(manifest).getroot()
+          if not any(
+              node.tag == "uses-permission"
+              and node.get(permission_attr) == permission_name
+              for node in verified.findall("uses-permission")
+          ):
               raise SystemExit("Failed to add INTERNET permission to AndroidManifest.xml")
           PYCODE
       - name: Resolve dependencies

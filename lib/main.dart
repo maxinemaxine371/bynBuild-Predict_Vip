@@ -1,5 +1,9 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
+
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 
 void main() => runApp(const GoalEdgeApp());
 
@@ -7,23 +11,187 @@ class GoalEdgeApp extends StatelessWidget {
   const GoalEdgeApp({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'GoalEdge VIP',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        useMaterial3: true,
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF16A36A), brightness: Brightness.dark),
-        scaffoldBackgroundColor: const Color(0xFF0B1220),
-        cardTheme: const CardThemeData(color: Color(0xFF151F30), elevation: 0),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true, fillColor: const Color(0xFF1B293D),
-          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide.none),
-          labelStyle: const TextStyle(color: Colors.white70),
+  Widget build(BuildContext context) => MaterialApp(
+        title: 'GoalEdge VIP',
+        debugShowCheckedModeBanner: false,
+        theme: ThemeData(
+          useMaterial3: true,
+          colorScheme: ColorScheme.fromSeed(
+            seedColor: const Color(0xFF16A36A),
+            brightness: Brightness.dark,
+          ),
+          scaffoldBackgroundColor: const Color(0xFF0B1220),
+          cardTheme: const CardThemeData(
+            color: Color(0xFF151F30),
+            elevation: 0,
+          ),
+          inputDecorationTheme: InputDecorationTheme(
+            filled: true,
+            fillColor: const Color(0xFF1B293D),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(12),
+              borderSide: BorderSide.none,
+            ),
+            labelStyle: const TextStyle(color: Colors.white70),
+          ),
         ),
-      ),
-      home: const AnalyzerPage(),
+        home: const AnalyzerPage(),
+      );
+}
+
+class Fixture {
+  final String id;
+  final String home;
+  final String away;
+  final String competition;
+  final DateTime kickoff;
+  final String status;
+  final String source;
+
+  const Fixture({
+    required this.id,
+    required this.home,
+    required this.away,
+    required this.competition,
+    required this.kickoff,
+    required this.status,
+    required this.source,
+  });
+
+  factory Fixture.fromJson(Map<String, dynamic> event, String league) {
+    final competitions = event['competitions'] as List<dynamic>? ?? const [];
+    final competition = competitions.isNotEmpty && competitions.first is Map
+        ? Map<String, dynamic>.from(competitions.first as Map)
+        : <String, dynamic>{};
+    final competitors = competition['competitors'] as List<dynamic>? ?? const [];
+    String home = '';
+    String away = '';
+    for (final item in competitors) {
+      if (item is! Map) continue;
+      final competitor = Map<String, dynamic>.from(item);
+      final team = competitor['team'] is Map
+          ? Map<String, dynamic>.from(competitor['team'] as Map)
+          : <String, dynamic>{};
+      final name = (team['displayName'] ?? team['name'] ?? '').toString();
+      if (competitor['homeAway'] == 'home') home = name;
+      if (competitor['homeAway'] == 'away') away = name;
+    }
+    if (home.isEmpty || away.isEmpty) {
+      final name = (event['name'] ?? '').toString();
+      final split = name.split(' at ');
+      if (split.length == 2) {
+        away = away.isEmpty ? split.first.trim() : away;
+        home = home.isEmpty ? split.last.trim() : home;
+      } else {
+        final versus = name.split(' vs. ');
+        if (versus.length == 2) {
+          home = home.isEmpty ? versus.first.trim() : home;
+          away = away.isEmpty ? versus.last.trim() : away;
+        }
+      }
+    }
+    final date = DateTime.tryParse((event['date'] ?? '').toString());
+    if (date == null || home.isEmpty || away.isEmpty) {
+      throw const FormatException('Fixture data is incomplete');
+    }
+    final statusMap = event['status'] is Map
+        ? Map<String, dynamic>.from(event['status'] as Map)
+        : <String, dynamic>{};
+    final type = statusMap['type'] is Map
+        ? Map<String, dynamic>.from(statusMap['type'] as Map)
+        : <String, dynamic>{};
+    return Fixture(
+      id: (event['id'] ?? '${date.toIso8601String()}-$home-$away').toString(),
+      home: home,
+      away: away,
+      competition: league,
+      kickoff: date.toLocal(),
+      status: (type['shortDetail'] ?? type['detail'] ?? 'Scheduled').toString(),
+      source: 'ESPN',
     );
+  }
+}
+
+class FixtureService {
+  static const leagues = <String>[
+    'eng.1', 'eng.2', 'esp.1', 'ger.1', 'ita.1', 'fra.1', 'ned.1',
+    'por.1', 'sco.1', 'usa.1', 'mex.1', 'bra.1', 'arg.1',
+    'bel.1', 'tur.1', 'swe.1', 'nor.1', 'den.1', 'aus.1', 'jpn.1',
+    'sau.1', 'uefa.champions', 'uefa.europa', 'uefa.europa.conf',
+    'conmebol.libertadores', 'conmebol.sudamericana', 'caf.champions',
+  ];
+
+  Future<List<Fixture>> search(DateTime start, DateTime end) async {
+    final from = _dateCode(start);
+    final to = _dateCode(end);
+    final client = http.Client();
+    try {
+      var successfulSources = 0;
+      final responses = await Future.wait(
+        leagues.map((league) async {
+          final uri = Uri.https(
+            'site.api.espn.com',
+            '/apis/site/v2/sports/soccer/$league/scoreboard',
+            {'dates': '$from-$to'},
+          );
+          try {
+            final response = await client
+                .get(uri, headers: const {'Accept': 'application/json'})
+                .timeout(const Duration(seconds: 14));
+            if (response.statusCode != 200) return <Fixture>[];
+            successfulSources++;
+            final body = jsonDecode(utf8.decode(response.bodyBytes));
+            if (body is! Map) return <Fixture>[];
+            final events = body['events'] as List<dynamic>? ?? const [];
+            final output = <Fixture>[];
+            for (final event in events) {
+              if (event is! Map) continue;
+              try {
+                output.add(Fixture.fromJson(
+                  Map<String, dynamic>.from(event),
+                  _leagueName(league),
+                ));
+              } on FormatException {
+                // Ignore malformed records while retaining valid fixtures.
+              }
+            }
+            return output;
+          } catch (_) {
+            return <Fixture>[];
+          }
+        }),
+      ).timeout(const Duration(seconds: 24));
+      if (successfulSources == 0) {
+        throw Exception('All fixture data sources were unavailable');
+      }
+      final all = responses.expand((items) => items).toList();
+      final unique = <String, Fixture>{};
+      for (final fixture in all) {
+        unique[fixture.id] = fixture;
+      }
+      final fixtures = unique.values.toList()
+        ..sort((a, b) => a.kickoff.compareTo(b.kickoff));
+      return fixtures;
+    } finally {
+      client.close();
+    }
+  }
+
+  static String _dateCode(DateTime date) =>
+      '${date.year.toString().padLeft(4, '0')}${date.month.toString().padLeft(2, '0')}${date.day.toString().padLeft(2, '0')}';
+
+  static String _leagueName(String id) {
+    const names = {
+      'eng.1': 'Premier League', 'eng.2': 'English Championship',
+      'esp.1': 'La Liga', 'ger.1': 'Bundesliga', 'ita.1': 'Serie A',
+      'fra.1': 'Ligue 1', 'ned.1': 'Eredivisie', 'por.1': 'Primeira Liga',
+      'sco.1': 'Scottish Premiership', 'usa.1': 'MLS', 'mex.1': 'Liga MX',
+      'bra.1': 'Brazilian Serie A', 'arg.1': 'Argentine Primera',
+      'uefa.champions': 'UEFA Champions League',
+      'uefa.europa': 'UEFA Europa League',
+      'uefa.europa.conf': 'UEFA Conference League',
+    };
+    return names[id] ?? id;
   }
 }
 
@@ -40,13 +208,26 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
   final lambdaHome = TextEditingController(text: '1.45');
   final lambdaAway = TextEditingController(text: '1.20');
   final odds = TextEditingController();
+  final fixtureSearch = TextEditingController();
+  final fixtureService = FixtureService();
+  DateTime selectedDate = DateTime.now();
+  List<Fixture> fixtures = [];
+  bool loadingFixtures = false;
+  String? fixtureError;
+  String? selectedKickoff;
   String? error;
   Analysis? result;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => loadFixtures());
+  }
+
+  @override
   void dispose() {
-    for (final c in [home, away, competition, lambdaHome, lambdaAway, odds]) {
-      c.dispose();
+    for (final controller in [home, away, competition, lambdaHome, lambdaAway, odds, fixtureSearch]) {
+      controller.dispose();
     }
     super.dispose();
   }
@@ -55,10 +236,80 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
       exp(-lambda) * pow(lambda, goals) / _factorial(goals);
 
   int _factorial(int n) {
-    var v = 1;
-    for (var i = 2; i <= n; i++) { v *= i; }
-    return v;
+    var value = 1;
+    for (var i = 2; i <= n; i++) { value *= i; }
+    return value;
   }
+
+  Future<void> chooseDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: selectedDate,
+      firstDate: DateTime.now().subtract(const Duration(days: 1)),
+      lastDate: DateTime.now().add(const Duration(days: 365)),
+      helpText: 'SELECT FIXTURE DATE',
+    );
+    if (picked == null || !mounted) return;
+    setState(() => selectedDate = picked);
+    await loadFixtures();
+  }
+
+  Future<void> loadFixtures() async {
+    setState(() {
+      loadingFixtures = true;
+      fixtureError = null;
+      fixtures = [];
+    });
+    try {
+      final found = await fixtureService.search(
+        selectedDate,
+        selectedDate.add(const Duration(days: 6)),
+      );
+      if (!mounted) return;
+      setState(() {
+        fixtures = found;
+        loadingFixtures = false;
+        if (found.isEmpty) {
+          fixtureError = 'No fixtures were returned for this date range. Try another date or enter the teams manually.';
+        }
+      });
+    } on TimeoutException {
+      if (!mounted) return;
+      setState(() {
+        loadingFixtures = false;
+        fixtureError = 'The fixture search timed out. Check your internet connection and try again.';
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        loadingFixtures = false;
+        fixtureError = 'Fixture sources could not be reached. Check your internet connection and try again, or enter the teams manually.';
+      });
+    }
+  }
+
+  List<Fixture> get visibleFixtures {
+    final query = fixtureSearch.text.trim().toLowerCase();
+    if (query.isEmpty) return fixtures;
+    return fixtures.where((fixture) =>
+      '${fixture.home} ${fixture.away} ${fixture.competition}'.toLowerCase().contains(query)
+    ).toList();
+  }
+
+  void selectFixture(Fixture fixture) {
+    setState(() {
+      home.text = fixture.home;
+      away.text = fixture.away;
+      competition.text = fixture.competition;
+      selectedKickoff = '${_dateLabel(fixture.kickoff)} · ${_timeLabel(fixture.kickoff)} (${fixture.status})';
+      result = null;
+      error = null;
+    });
+    FocusScope.of(context).unfocus();
+  }
+
+  String _dateLabel(DateTime date) => '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
+  String _timeLabel(DateTime date) => '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
 
   void analyse() {
     final h = double.tryParse(lambdaHome.text.trim());
@@ -66,7 +317,7 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
     final priceText = odds.text.trim();
     final price = priceText.isEmpty ? null : double.tryParse(priceText);
     if (home.text.trim().isEmpty || away.text.trim().isEmpty) {
-      setState(() { error = 'Enter both team names.'; result = null; }); return;
+      setState(() { error = 'Choose a fixture or enter both team names.'; result = null; }); return;
     }
     if (h == null || a == null || h < 0 || a < 0 || h > 6 || a > 6) {
       setState(() { error = 'Enter valid expected goals between 0 and 6.'; result = null; }); return;
@@ -78,13 +329,12 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
     final over = 1 - exp(-total) * (1 + total + total * total / 2);
     final implied = price == null ? null : 1 / price;
     final ev = price == null ? null : over * price - 1;
-
     var bestScore = '0–0';
     var bestProb = -1.0;
     for (var x = 0; x <= 8; x++) {
       for (var y = 0; y <= 8; y++) {
-        final p = poisson(x, h) * poisson(y, a);
-        if (p > bestProb) { bestProb = p; bestScore = '$x–$y'; }
+        final probability = poisson(x, h) * poisson(y, a);
+        if (probability > bestProb) { bestProb = probability; bestScore = '$x–$y'; }
       }
     }
     final value = ev != null && ev > 0.03;
@@ -94,53 +344,135 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
       'Model total: ${total.toStringAsFixed(2)} expected goals; Poisson Over 2.5 probability ${(over * 100).toStringAsFixed(1)}%.',
       if (price != null) 'Odds ${price.toStringAsFixed(2)} imply ${(implied! * 100).toStringAsFixed(1)}% before margin; estimated expected return ${(ev! * 100).toStringAsFixed(1)}%.',
       if (price == null) 'Odds were not supplied, so betting value cannot be assessed.',
-      'Main limitation: this result depends on the entered expected-goals estimates; it does not verify live form, xG, lineups, injuries or market movement.',
+      'Expected-goals inputs remain user estimates. Fixture search supplies schedule details, not verified xG, team form, injuries or lineups.',
     ];
     setState(() {
       error = null;
       result = Analysis(
         fixture: '${home.text.trim()} vs ${away.text.trim()}',
         competition: competition.text.trim(),
+        kickoff: selectedKickoff,
         over: over, score: bestScore, odds: price, implied: implied, ev: ev,
         verdict: verdict, reasons: reasons,
       );
     });
   }
 
-  Widget field(String label, TextEditingController controller, {String? hint, TextInputType type = TextInputType.text}) =>
-      TextField(controller: controller, keyboardType: type, decoration: InputDecoration(labelText: label, hintText: hint));
+  Widget field(String label, TextEditingController controller,
+      {String? hint, TextInputType type = TextInputType.text}) =>
+      TextField(controller: controller, keyboardType: type,
+        decoration: InputDecoration(labelText: label, hintText: hint));
 
   @override
   Widget build(BuildContext context) {
+    final shown = visibleFixtures;
     return Scaffold(
       appBar: AppBar(
-        title: const Row(children: [Icon(Icons.sports_soccer, color: Color(0xFF37D995)), SizedBox(width: 10), Text('GOALEDGE VIP', style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 1.2))]),
-        actions: [IconButton(tooltip: 'About', onPressed: () => showAboutDialog(context: context, applicationName: 'GoalEdge VIP', applicationVersion: '1.0.0', children: const [Text('A transparent Poisson Over 2.5 probability calculator. It does not fetch live football data or guarantee outcomes.')]), icon: const Icon(Icons.info_outline))],
+        title: const Row(children: [
+          Icon(Icons.sports_soccer, color: Color(0xFF37D995)),
+          SizedBox(width: 10),
+          Text('GOALEDGE VIP', style: TextStyle(fontWeight: FontWeight.w900, letterSpacing: 1.2)),
+        ]),
+        actions: [IconButton(
+          tooltip: 'About',
+          onPressed: () => showAboutDialog(
+            context: context,
+            applicationName: 'GoalEdge VIP',
+            applicationVersion: '1.1.0',
+            children: const [Text('Search scheduled football fixtures from ESPN public scoreboards, then calculate Over 2.5 probability using your expected-goals inputs. Fixture coverage varies by competition.' )],
+          ),
+          icon: const Icon(Icons.info_outline),
+        )],
       ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           Container(
             padding: const EdgeInsets.all(18),
-            decoration: BoxDecoration(gradient: const LinearGradient(colors: [Color(0xFF123C34), Color(0xFF17263B)]), borderRadius: BorderRadius.circular(18)),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(colors: [Color(0xFF123C34), Color(0xFF17263B)]),
+              borderRadius: BorderRadius.circular(18),
+            ),
             child: const Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('OVER 2.5 GOALS ANALYSER', style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold)),
               SizedBox(height: 6),
-              Text('Estimate goal probability with an independent Poisson model. Use evidence-based expected goals, not guesses.', style: TextStyle(color: Colors.white70)),
+              Text('Find upcoming fixtures by date, select a match and analyse its goal probability with an independent Poisson model.', style: TextStyle(color: Colors.white70)),
             ]),
           ),
           const SizedBox(height: 18),
           const SectionTitle('MATCH DETAILS'),
           const SizedBox(height: 10),
+          Row(children: [
+            Expanded(child: OutlinedButton.icon(
+              onPressed: chooseDate,
+              icon: const Icon(Icons.calendar_month),
+              label: Text('FROM ${_dateLabel(selectedDate)}'),
+              style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14)),
+            )),
+            const SizedBox(width: 8),
+            IconButton.filledTonal(
+              tooltip: 'Refresh fixtures',
+              onPressed: loadingFixtures ? null : loadFixtures,
+              icon: const Icon(Icons.refresh),
+            ),
+          ]),
+          const Padding(
+            padding: EdgeInsets.only(top: 5, bottom: 10),
+            child: Text('Searches a 7-day window across supported competitions. Select a fixture to fill in the match details automatically.', style: TextStyle(color: Colors.white60, fontSize: 12)),
+          ),
+          field('Search teams or competition', fixtureSearch, hint: 'e.g. Arsenal, Barcelona, Champions League'),
+          const SizedBox(height: 10),
+          if (loadingFixtures)
+            const Padding(
+              padding: EdgeInsets.all(22),
+              child: Center(child: Column(children: [CircularProgressIndicator(), SizedBox(height: 10), Text('Loading upcoming fixtures…', style: TextStyle(color: Colors.white70))])),
+            )
+          else if (fixtureError != null)
+            Container(
+              padding: const EdgeInsets.all(13),
+              decoration: BoxDecoration(color: const Color(0xFF1B293D), borderRadius: BorderRadius.circular(12)),
+              child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Icon(Icons.info_outline, color: Colors.orangeAccent),
+                const SizedBox(width: 9),
+                Expanded(child: Text(fixtureError!, style: const TextStyle(color: Colors.white70))),
+              ]),
+            )
+          else if (shown.isEmpty)
+            const Padding(padding: EdgeInsets.all(12), child: Text('No matches match your search. Try another team name.', style: TextStyle(color: Colors.white60)))
+          else
+            Container(
+              constraints: const BoxConstraints(maxHeight: 300),
+              decoration: BoxDecoration(color: const Color(0xFF111D2D), borderRadius: BorderRadius.circular(14)),
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: shown.length,
+                separatorBuilder: (_, __) => const Divider(height: 1, indent: 12, endIndent: 12),
+                itemBuilder: (context, index) {
+                  final fixture = shown[index];
+                  return ListTile(
+                    dense: true,
+                    onTap: () => selectFixture(fixture),
+                    title: Text('${fixture.home} vs ${fixture.away}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                    subtitle: Text('${fixture.competition} · ${_dateLabel(fixture.kickoff)} ${_timeLabel(fixture.kickoff)}', style: const TextStyle(color: Colors.white60, fontSize: 11)),
+                    trailing: const Icon(Icons.add_circle_outline, color: Color(0xFF37D995)),
+                  );
+                },
+              ),
+            ),
+          const SizedBox(height: 12),
           field('Home team', home),
           const SizedBox(height: 10),
           field('Away team', away),
           const SizedBox(height: 10),
-          field('Competition (optional)', competition),
+          field('Competition', competition),
+          if (selectedKickoff != null) ...[
+            const SizedBox(height: 8),
+            Row(children: [const Icon(Icons.schedule, size: 16, color: Color(0xFF37D995)), const SizedBox(width: 7), Expanded(child: Text('Kick-off: $selectedKickoff', style: const TextStyle(color: Colors.white70, fontSize: 12))) ]),
+          ],
           const SizedBox(height: 20),
           const SectionTitle('EXPECTED GOALS INPUT'),
           const SizedBox(height: 6),
-          const Text('Enter your estimated goals for each team after considering form, home/away data, xG, tactics and team news.', style: TextStyle(color: Colors.white60, fontSize: 12)),
+          const Text('Enter your estimated goals for each team after considering form, home/away data, xG, tactics and team news. Fixture selection does not automatically create xG estimates.', style: TextStyle(color: Colors.white60, fontSize: 12)),
           const SizedBox(height: 10),
           Row(children: [
             Expanded(child: field('Home λ (0–6)', lambdaHome, type: const TextInputType.numberWithOptions(decimal: true))),
@@ -164,7 +496,7 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
             ResultCard(result: result!),
           ],
           const SizedBox(height: 18),
-          const Text('IMPORTANT: This app calculates probabilities from the values you enter. It does not currently retrieve verified live fixtures, team statistics, xG, injuries, lineups or bookmaker odds. No prediction is guaranteed.', style: TextStyle(color: Colors.white54, fontSize: 11)),
+          const Text('FIXTURE DATA: Upcoming schedules are retrieved from ESPN public soccer scoreboards for the competitions listed in the app. Coverage is not every league or every match worldwide. Kick-off times are converted to your device time zone. EXPECTED GOALS: The Poisson prediction uses the λ values you enter; fixture data alone does not provide verified pre-match xG, injuries, lineups or bookmaker odds. No prediction is guaranteed.', style: TextStyle(color: Colors.white54, fontSize: 11)),
         ],
       ),
     );
@@ -173,10 +505,11 @@ class _AnalyzerPageState extends State<AnalyzerPage> {
 
 class Analysis {
   final String fixture, competition, score, verdict;
+  final String? kickoff;
   final double over;
   final double? odds, implied, ev;
   final List<String> reasons;
-  Analysis({required this.fixture, required this.competition, required this.over, required this.score, required this.odds, required this.implied, required this.ev, required this.verdict, required this.reasons});
+  Analysis({required this.fixture, required this.competition, required this.kickoff, required this.over, required this.score, required this.odds, required this.implied, required this.ev, required this.verdict, required this.reasons});
 }
 
 class ResultCard extends StatelessWidget {
@@ -193,30 +526,32 @@ class ResultCard extends StatelessWidget {
           const SizedBox(height: 8),
           Text(result.fixture, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
           if (result.competition.isNotEmpty) Text(result.competition, style: const TextStyle(color: Colors.white60)),
+          if (result.kickoff != null) Text('Kick-off: ${result.kickoff}', style: const TextStyle(color: Colors.white60, fontSize: 12)),
           const Divider(height: 24),
           _line('PREDICTION', result.verdict, valueColor: good ? const Color(0xFF37D995) : Colors.orangeAccent),
-          _line('CONFIDENCE LEVEL', '${(result.over * 100).toStringAsFixed(1)}%'),
-          _line('CORRECT SCORE', result.score),
+          _line('OVER 2.5 PROBABILITY', '${(result.over * 100).toStringAsFixed(1)}%'),
+          _line('MOST LIKELY SCORE', result.score),
           _line('ODDS', result.odds?.toStringAsFixed(2) ?? 'Unavailable'),
           if (result.implied != null) _line('IMPLIED PROBABILITY', '${(result.implied! * 100).toStringAsFixed(1)}%'),
           if (result.ev != null) _line('EXPECTED RETURN', '${(result.ev! * 100).toStringAsFixed(1)}%'),
           const Divider(height: 24),
           const Text('ANALYSIS', style: TextStyle(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
-          ...result.reasons.map((r) => Padding(padding: const EdgeInsets.only(bottom: 7), child: Text('• $r', style: const TextStyle(color: Colors.white70)))),
+          ...result.reasons.map((reason) => Padding(padding: const EdgeInsets.only(bottom: 7), child: Text('• $reason', style: const TextStyle(color: Colors.white70)))),
           const SizedBox(height: 8),
           Text('FINAL ADVICE: ${result.verdict}', style: TextStyle(fontWeight: FontWeight.w900, color: good ? const Color(0xFF37D995) : Colors.orangeAccent)),
         ]),
       ),
     );
   }
+
   Widget _line(String label, String value, {Color? valueColor}) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 5),
-    child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-      Text(label, style: const TextStyle(color: Colors.white60, fontSize: 12)),
-      Flexible(child: Text(value, textAlign: TextAlign.end, style: TextStyle(fontWeight: FontWeight.bold, color: valueColor))),
-    ]),
-  );
+        padding: const EdgeInsets.symmetric(vertical: 5),
+        child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+          Text(label, style: const TextStyle(color: Colors.white60, fontSize: 12)),
+          Flexible(child: Text(value, textAlign: TextAlign.end, style: TextStyle(fontWeight: FontWeight.bold, color: valueColor))),
+        ]),
+      );
 }
 
 class SectionTitle extends StatelessWidget {
