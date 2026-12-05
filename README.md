@@ -13,3 +13,13 @@ The app calculates Over 2.5 probability using an independent Poisson model from 
 ## Build
 
 The GitHub Actions workflow generates the Android platform, adds INTERNET permission, and builds a release APK.
+
+
+## Build reliability
+
+The GitHub Actions workflow enables Gradle dependency caching, adds Google's
+Maven Central mirror ahead of Maven Central for Gradle plugin and dependency
+resolution, and retries release builds with exponential backoff. This helps
+recover from transient HTTP 429 (rate-limit) responses from Maven Central.
+A remote repository outage or persistent rate limit can still prevent a build;
+the workflow reports the final Gradle error rather than masking it.

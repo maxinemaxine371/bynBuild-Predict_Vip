@@ -7,23 +7,59 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: goal-edge-android-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.29.3'
           channel: stable
+          cache: true
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+
       - name: Generate Android platform
         run: |
           flutter create --platforms=android .
           rm -rf test
+
+      # Maven Central occasionally responds with HTTP 429. Prefer Google's
+      # read-only mirror for Central artifacts, while retaining standard repos
+      # as fallbacks.
+      - name: Configure resilient Maven repositories
+        shell: bash
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+
+          settings = Path("android/settings.gradle")
+          if not settings.is_file():
+              raise SystemExit(f"Missing generated Gradle settings: {settings}")
+
+          text = settings.read_text()
+          mirror = 'maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }'
+          if mirror not in text:
+              if "mavenCentral()" not in text:
+                  raise SystemExit("Could not find mavenCentral() in generated Gradle settings")
+          text = text.replace("mavenCentral()", mirror + "\n        mavenCentral()")
+          settings.write_text(text)
+          print("Configured Google Maven Central mirror with standard fallbacks")
+          PYCODE
+
       - name: Ensure Android network permissions
         shell: bash
         run: |
@@ -43,7 +79,6 @@ jobs:
               raise SystemExit(f"Android manifest is not valid XML: {exc}")
 
           root = tree.getroot()
-          # Android manifests may be namespace-qualified by build tooling.
           if root.tag.rsplit("}", 1)[-1] != "manifest":
               raise SystemExit(f"Expected manifest root element, found {root.tag!r}")
 
@@ -60,7 +95,6 @@ jobs:
           for name in required:
               if name not in existing:
                   node = ET.Element("uses-permission", {permission_attr: name})
-                  # Permissions belong before the application element.
                   app_index = next(
                       (i for i, child in enumerate(list(root))
                        if child.tag.rsplit("}", 1)[-1] == "application"),
@@ -82,12 +116,33 @@ jobs:
               raise SystemExit(f"Missing Android network permissions: {sorted(missing)}")
           print("Verified Android internet and network-state permissions")
           PYCODE
+
       - name: Resolve dependencies
         run: flutter pub get
+
       - name: Analyze Dart code
         run: flutter analyze --no-pub
-      - name: Build release APK
-        run: flutter build apk --release
+
+      - name: Build release APK (retry transient repository failures)
+        shell: bash
+        run: |
+          set +e
+          for attempt in 1 2 3 4; do
+            echo "Release build attempt ${attempt}/4"
+            flutter build apk --release
+            status=$?
+            if [ "$status" -eq 0 ]; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 4 ]; then
+              delay=$((20 * (2 ** (attempt - 1))))
+              echo "Build failed (exit ${status}); waiting ${delay}s before retry."
+              sleep "$delay"
+            fi
+          done
+          echo "Release build failed after 4 attempts."
+          exit "$status"
+
       - uses: actions/upload-artifact@v4
         with:
           name: GoalEdge-VIP-APK
